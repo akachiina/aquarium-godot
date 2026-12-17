@@ -1,0 +1,63 @@
+[gd_scene format=3 uid="uid://bqfhm2f8ktakh"]
+
+[ext_resource type="Script" uid="uid://yby6hxrx1u4p" path="res://title/title_screen.gd" id="1"]
+[ext_resource type="Script" uid="uid://dicjoggdnvm56" path="res://presentation/movie.gd" id="2"]
+
+[node name="TitleScreen" type="Control" unique_id=711878636]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+script = ExtResource("1")
+
+[node name="Video" type="Control" parent="." unique_id=630490430]
+unique_name_in_owner = true
+anchors_preset = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+script = ExtResource("2")
+
+[node name="Overlay" type="TextureRect" parent="." unique_id=162211320]
+unique_name_in_owner = true
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+expand_mode = 1
+
+[node name="Logo" type="TextureRect" parent="." unique_id=752322062]
+unique_name_in_owner = true
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+expand_mode = 1
+
+[node name="Buttons" type="Control" parent="." unique_id=763061792]
+unique_name_in_owner = true
+anchors_preset = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="Curtain" type="ColorRect" parent="." unique_id=2089935712]
+unique_name_in_owner = true
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+color = Color(0, 0, 0, 1)
+
+[node name="CursorSound" type="AudioStreamPlayer" parent="." unique_id=1626668421]
+unique_name_in_owner = true
+
+[node name="SelectSound" type="AudioStreamPlayer" parent="." unique_id=834656982]
+unique_name_in_owner = true
+
+[node name="TitleVoice" type="AudioStreamPlayer" parent="." unique_id=1545056695]
+unique_name_in_owner = true
+
+[node name="Message" type="AcceptDialog" parent="." unique_id=1898871368]
+unique_name_in_owner = true
+title = "AQUARIUM"

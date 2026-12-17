@@ -1,0 +1,154 @@
+extends SceneTree
+## A coordinate that is a standing sprite's live position (what the emotion macros read). The stage
+## resolves it on its own clock, once per layer, so a slow script, a quick one and skipping all agree
+## with the engine. No window, no files.
+
+const Stage := preload("res://story/story_stage.gd")
+
+var _failed := 0
+
+
+func _check(ok: bool, what: String) -> void:
+	if not ok:
+		_failed += 1
+		print("FAIL: ", what)
+
+
+func _stand() -> Dictionary:
+	return {"c": "stand", "place": 107, "row": 1, "character": 0, "file": "f.spm", "page": 1, "from": 0,
+		"frames": 0, "ease": 0, "wait": false}
+
+
+func _walk(to: int, frames: int) -> Dictionary:
+	return {"c": "stand_move", "place": 107, "x": to, "y": 0, "frames": frames, "ease": 0, "queued": false, "wait": false}
+
+
+func _icon(x_offset: int) -> Dictionary:
+	return {"c": "icon", "id": 500, "name": "e.spm", "page": 0,
+		"x": {"stand": 107, "axis": "x", "offset": x_offset}, "y": 0}
+
+
+func _icon_x(stage: Stage) -> float:
+	return stage.picture().layers[500].x
+
+
+func _initialize() -> void:
+	# The sprite is half way when the script gets to the mark: the mark takes that position.
+	var s := Stage.new()
+	s.play([_stand(), _walk(100, 60), {"c": "wait", "frames": 30}, _icon(7)])
+	s.advance(30.0)
+	s.advance(0.0)
+	_check(s.picture().layers.has(500), "the mark is placed once the wait is over")
+	_check(absf(_icon_x(s) - 57.0) < 1.0, "half way: 50 + 7, not the end of the walk (%s)" % _icon_x(s))
+
+	# A later move of the same mark to the same symbol keeps what was read, however far the sprite got.
+	s = Stage.new()
+	var move := {"c": "move", "id": 500, "frames": 0, "x": {"stand": 107, "axis": "x", "offset": 7}, "y": 0,
+		"queue": false, "wait": false}
+	s.play([_stand(), _walk(100, 60), {"c": "wait", "frames": 30}, _icon(7), {"c": "wait", "frames": 30}, move])
+	s.advance(30.0)
+	s.advance(30.0)
+	_check(absf(_icon_x(s) - 57.0) < 1.0, "the move reuses the first reading (%s)" % _icon_x(s))
+
+	# Skipping lands the sprite first: the mark sits at the end of the walk.
+	s = Stage.new()
+	s.play([_stand(), _walk(100, 60), {"c": "wait", "frames": 30}, _icon(7)])
+	s.complete()
+	_check(absf(_icon_x(s) - 107.0) < 1.0, "skipped: 100 + 7 (%s)" % _icon_x(s))
+
+	# A walk that is over before the script gets there, and a sprite that is not on the stage.
+	s = Stage.new()
+	s.play([_stand(), _walk(100, 10), {"c": "wait", "frames": 30}, _icon(7)])
+	s.advance(30.0)
+	_check(absf(_icon_x(s) - 107.0) < 1.0, "a short walk is over: 107")
+	s = Stage.new()
+	s.play([_icon(7)])
+	_check(absf(_icon_x(s) - 7.0) < 0.01, "no sprite: the offset alone")
+
+	# SetSpriteObject: one fixed entry of a sequence, placed like any mark.
+	var Commands: GDScript = load("res://installation/story_commands.gd")
+	var cue: Variant = Commands.cue(0x176, [501, "FeelIcon_X.spm", 1, 2, 624, 15, 1])
+	_check(cue == {"c": "icon", "id": 501, "name": "feelicon_x.spm", "page": 1, "cell": 2, "x": 624, "y": 15},
+		"0x176 is an icon with a cell: %s" % [cue])
+	_check(Commands.cue(0x176, [501, "x.spm", 1, 2, 624, 15, 0]) == null, "an unknown flag is not guessed")
+	s = Stage.new()
+	s.play([cue])
+	_check(s.picture().layers[501].cell == 2, "the layer keeps its cell")
+
+	# A sprite placed relative to the camera: its live position minus its own target, plus its offset
+	# again, loses the camera and keeps the sprite.
+	var Evaluator: GDScript = load("res://installation/story_evaluator.gd")
+	var live := {"stand": 103, "axis": "x", "offset": 10}
+	var target := {"camera": "x", "offset": 360}
+	var step: Variant = Evaluator._compute(10, live, target)
+	_check(step is Dictionary and step.get("minus") == "x" and step.offset == -350, "minus the camera: %s" % [step])
+	var landed: Variant = Evaluator._compute(9, step, {"camera": "x", "offset": 300})
+	_check(landed == {"stand": 103, "axis": "x", "offset": -50}, "plus it again: %s" % [landed])
+	_check(Evaluator._compute(9, step, {"camera": "y", "offset": 1}) is Dictionary \
+			and Evaluator._compute(9, step, {"camera": "y", "offset": 1}).has("unknown"), "another axis does not cancel")
+
+	# Flash: a white cover that rises over its duration, falls back, and a skip lands on the end.
+	cue = Commands.cue(0xE9, [20, 100, 0])
+	_check(cue == {"c": "flash", "to": 100, "frames": 12, "wait": false}, "0xE9 is a flash: %s" % [cue])
+	s = Stage.new()
+	s.play([cue, {"c": "wait", "frames": 12}, Commands.cue(0xE9, [20, 0, 0])])
+	_check(s.picture().get("flash", 0.0) == 0.0, "no flash at the start")
+	s.advance(6.0)
+	_check(absf(s.picture().get("flash", 0.0) - 0.5) < 0.05, "half way up: %s" % [s.picture().get("flash")])
+	s.advance(6.0)
+	_check(absf(s.picture().get("flash", 0.0) - 1.0) < 0.01, "at full intensity")
+	s.advance(12.0)
+	_check(s.picture().get("flash", 0.0) == 0.0 and not s.picture().has("flash"), "back to nothing, and out of the picture")
+	s = Stage.new()
+	s.play([cue])
+	s.complete()
+	_check(s.picture().get("flash", 0.0) == 1.0, "skipped: it lands on its intensity")
+	var s2 := Stage.new()
+	s2.restore(s.state())
+	_check(s2.picture().get("flash", 0.0) == 1.0, "a save keeps it")
+
+	# MirrorObject: a layer flag, set at once.
+	cue = Commands.cue(0x1A1, [501, 1, 0])
+	_check(cue == {"c": "mirror", "id": 501, "x": true, "y": false}, "0x1A1 is a mirror: %s" % [cue])
+	_check(Commands.cue(0x1A1, [501, 2, 0]) == null, "an unknown bit is not guessed")
+	s = Stage.new()
+	s.play([{"c": "icon", "id": 501, "name": "e.spm", "page": 0, "x": 0, "y": 0}, cue])
+	_check(s.picture().layers[501].get("mirror_x", false), "the layer is mirrored")
+
+	# SetAnimeObject with flag bit 8 (8 | 1) is pinned to the screen: the camera's world does not move it.
+	cue = Commands.cue(0x175, [12, "WAIT_2.spm", 1, 0, 0, 9])
+	_check(cue.get("screen", false), "flag 9 pins the object to the screen: %s" % [cue])
+	_check(not Commands.cue(0x175, [12, "FeelIcon_x.spm", 0, 5, 6, 1]).has("screen"), "flag 1 stays in the world")
+	s = Stage.new()
+	s.play([cue])
+	_check(s.picture().layers[12].get("screen", false), "the layer keeps it")
+	var s3 := Stage.new()
+	s3.restore(s.state())
+	_check(s3.picture().layers[12].get("screen", false), "and a save does")
+
+	# RuleFlashIn/Out and the Mosaic flashes are covers through white; BGMFadePlay starts a track.
+	_check(Commands.cue(0xDB, [50, 2 | 65536, 0]) == {"c": "wipe", "rule": 3, "frames": 30, "wait": true, "close": true,
+		"flip_x": true, "white": true}, "RuleFlashOut closes through white")
+	_check(Commands.cue(0xDA, [50, 2, 0]).get("white", false) and not Commands.cue(0xDA, [50, 2, 0]).has("invert"),
+		"RuleFlashIn reveals from white")
+	_check(Commands.cue(0xDC, [50, 4 | 65536, 0]) == {"c": "crossfade", "mask": 5, "frames": 30, "wait": true, "flip_x": true}
+		and Commands.cue(0xDC, [50, 4 | 524288, 0]) == null, "RuleCrossFade comes in through its rule")
+	_check(Commands.cue(0xC5, [100, 0]) == {"c": "fade", "to": 0, "frames": 60, "wait": true, "white": true}, "MosaicFlashIn")
+	_check(Commands.cue(0x20C, [3, 100, 100, 0, 0, 100, 0]) == {"c": "music", "track": 3}, "BGMFadePlay")
+	var white := Stage.new()
+	white.play([Commands.cue(0xDB, [50, 2 | 65536, 0])])
+	_check(white.flash == 1.0 and white.fade == 0.0, "a white cover leaves the white flash up")
+	var s4 := Stage.new()
+	s4.play([Commands.cue(0xC5, [100, 0])])
+	_check(s4.flash > 0.0 or s4.picture().has("flash"), "a mosaic flash-in starts from white")
+
+	# WaitShakeObject with 0 holds the timeline until the object's shake is over; skipping ends it.
+	var shaking := Stage.new()
+	shaking.play([{"c": "object", "id": 24, "name": "x.png", "x": 0, "y": 0, "mask": false},
+		Commands.cue(0x18F, [24, 50, 1, 40, 3, 0, 0]), Commands.cue(0x1BA, [24, 0]), {"c": "wait", "frames": 1}])
+	_check(shaking.busy(), "the shake holds the timeline")
+	shaking.complete()
+	_check(not shaking.busy(), "skipping lets it go")
+
+	print("story_symbols: ", "OK" if _failed == 0 else "%d FAILED" % _failed)
+	quit(1 if _failed > 0 else 0)

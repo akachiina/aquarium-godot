@@ -1,0 +1,164 @@
+extends Control
+## The original's menu: one box per option over the picture, the one under the pointer pulsing. Sizes,
+## places and the pulse were measured on its first two menus.
+
+const Assets := preload("res://presentation/game_assets.gd")
+const Pages := preload("res://presentation/sprite_pages.gd")
+const SCREEN := Vector2(1920, 1080)
+const HEIGHT := 64.0
+const PITCH := 100.0
+const CENTRE := Vector2(960, 499)
+const CAP := 30.0
+const TEXT_INSET := 11.0
+const MARGINS := 24.0 # box width beyond its longest text
+const FULL_ADVANCE := 39.0
+const TEXT_SIZE := 48
+const BASELINE := 51.0
+const INK := Color.BLACK
+const SEEN_INK := Color8(128, 128, 128)
+const PULSE_SECONDS := 0.614
+const PULSE_PEAK := Color8(222, 74, 0) # added to the box art, not to the text
+const BASE := Color8(246, 147, 179) # the box art's one colour
+
+var _atlas := Pages.new()
+var _font: Font
+var _texts: Array = []
+var _seen: Array = []
+var _hovered := -1
+var _clock := 0.0
+var _light := Node2D.new()
+var _words := Node2D.new()
+
+
+func _init() -> void:
+	var add := CanvasItemMaterial.new()
+	add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	_light.material = add
+	add_child(_light)
+	add_child(_words)
+	_light.draw.connect(_draw_light)
+	_words.draw.connect(_draw_words)
+
+
+func setup(root: String, font: Font) -> bool:
+	_font = font
+	var texture := Assets.ui_image("system/advselectbase")
+	if texture == null or not _atlas.open(root.path_join("system/selectmenu.spm")):
+		return false
+	_atlas.set_texture("advselectbase.png", texture)
+	return true
+
+
+## `seen` marks the options the player has taken before, which are drawn grey.
+func ask(texts: Array, seen: Array) -> void:
+	_texts = texts
+	_seen = seen
+	_hovered = -1
+	queue_redraw()
+	_light.queue_redraw()
+	_words.queue_redraw()
+
+
+## The pointer moved to this point of the screen.
+func point_at(point: Vector2) -> void:
+	light(option_at(point))
+
+
+## Which option pulses; -1 for none.
+func light(option: int) -> void:
+	_hovered = option
+	_light.queue_redraw()
+
+
+func lit() -> int:
+	return _hovered
+
+
+## What the pulse adds to a box, so many seconds into it.
+static func glow(seconds: float) -> Color:
+	var strength := (1.0 - cos(TAU * seconds / PULSE_SECONDS)) / 2.0
+	return Color(PULSE_PEAK.r * strength, PULSE_PEAK.g * strength, 0.0)
+
+
+func _process(delta: float) -> void:
+	_clock = fmod(_clock + delta, PULSE_SECONDS)
+	if _hovered >= 0 and visible:
+		_light.queue_redraw()
+
+
+## Where the boxes of these options go, in the original's 1920x1080 screen.
+static func layout(texts: Array) -> Array:
+	var width := 0.0
+	for text: String in texts:
+		width = maxf(width, _width(text))
+	width += MARGINS
+	var boxes: Array = []
+	var top := CENTRE.y - (PITCH * texts.size() - (PITCH - HEIGHT)) / 2.0
+	for index in texts.size():
+		boxes.append(Rect2(floorf(CENTRE.x - width / 2.0), top + PITCH * index, width, HEIGHT))
+	return boxes
+
+
+## The option under a point of the screen, or -1.
+func option_at(point: Vector2) -> int:
+	var boxes := layout(_texts)
+	for index in boxes.size():
+		if boxes[index].has_point(point):
+			return index
+	return -1
+
+
+static func _advance_of(character: String) -> float:
+	return FULL_ADVANCE / (2.0 if character.unicode_at(0) < 128 else 1.0)
+
+
+static func _width(text: String) -> float:
+	var width := 0.0
+	for character in text:
+		width += _advance_of(character)
+	return width
+
+
+func _draw() -> void:
+	if _font == null:
+		return
+	draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
+	for box: Rect2 in layout(_texts):
+		_draw_box(self, box, Color.WHITE)
+
+
+func _draw_light() -> void:
+	var boxes := layout(_texts)
+	if _hovered < 0 or _hovered >= boxes.size():
+		return
+	_light.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
+	var added := glow(_clock)
+	_draw_box(_light, boxes[_hovered], Color(added.r / BASE.r, added.g / BASE.g, 0.0))
+
+
+func _draw_words() -> void:
+	if _font == null:
+		return
+	var boxes := layout(_texts)
+	var stretch := Vector2(FULL_ADVANCE / TEXT_SIZE, 1.0)
+	_words.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN * stretch)
+	for index in boxes.size():
+		var box: Rect2 = boxes[index]
+		var x := box.position.x + TEXT_INSET
+		var ink := SEEN_INK if index < _seen.size() and _seen[index] else INK
+		for character: String in _texts[index]:
+			var at := Vector2(x, box.position.y + BASELINE) / stretch
+			_words.draw_char_outline(_font, at, character, TEXT_SIZE, 6, Color.WHITE)
+			_words.draw_char(_font, at, character, TEXT_SIZE, ink)
+			x += _advance_of(character)
+
+
+## The box art is a left end, a middle that stretches, and a right end.
+func _draw_box(canvas: CanvasItem, box: Rect2, tint: Color) -> void:
+	var parts := [Rect2(box.position, Vector2(CAP, HEIGHT)),
+		Rect2(box.position + Vector2(CAP, 0), Vector2(box.size.x - CAP * 2.0, HEIGHT)),
+		Rect2(Vector2(box.end.x - CAP, box.position.y), Vector2(CAP, HEIGHT))]
+	for sequence in parts.size():
+		var part := _atlas.region_texture(_atlas.first_page(sequence))
+		if part != null:
+			canvas.draw_texture_rect_region(part.atlas, parts[sequence], part.region, tint)

@@ -1,0 +1,35 @@
+# Build caches and editor state. Nothing here is needed to open the project.
+.godot/
+*.import.tmp
+export.cfg
+export_presets.cfg
+.mono/
+data_*/
+mono_crash.*.json
+
+# Local editor/debug leftovers
+.freebuff/
+aquarium-godot/addons/.godot_ai_update/
+
+# Installed game data, saves and captures never belong in the repository.
+# The game is read from the player's own copy at install time.
+/aquarium-godot/user/
+*.pac
+*.spm
+*.fil
+
+# Python bytecode, for whoever runs the checking scripts
+__pycache__/
+*.pyc
+
+# The godot-vlc addon is distributed here on purpose, with its official release
+# binaries for the three platforms. Some of its data files (.png, .json, .dat)
+# look like game data but are part of the addon (its editor icons, VLC's web
+# interface and the plugin cache). They are kept, and their checksums are in
+# aquarium-godot/tools/godot-vlc-bin.sha256.
+!aquarium-godot/addons/godot-vlc/bin/**
+!aquarium-godot/addons/godot-vlc/icons/**
+
+# Screenshots shown in the README. They are pictures of the game running, kept
+# at their native 1920x1080 so the README can scale them in HTML.
+!docs/screenshots/**

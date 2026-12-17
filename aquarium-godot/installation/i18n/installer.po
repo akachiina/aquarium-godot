@@ -1,0 +1,147 @@
+# Installer texts. msgid is the English text (what English shows); msgstr is the Japanese.
+# tests/installer_layout.gd checks that every id used has a Japanese text and that the fonts cover both.
+# Words the original menus keep in English in both languages are not here: INSTALL MENU, EXIT, YES, NO, SKIP.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Welcome aboard! Let's get everything ready. Just a little preparation, and you'll be all set to enjoy AQUARIUM!"
+msgstr "ようこそ！ さっそく準備を始めましょう。少し準備をするだけで、『あくありうむ。』をお楽しみいただけます！"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "Game Folder"
+msgstr "ゲームフォルダ"
+
+msgid "Install"
+msgstr "インストール"
+
+msgid "Choose folder..."
+msgstr "フォルダを選ぶ…"
+
+msgid "Change folder..."
+msgstr "フォルダを変更…"
+
+msgid "INSTALL"
+msgstr "インストール"
+
+msgid "No folder chosen yet."
+msgstr "まだフォルダが選ばれていません。"
+
+msgid "Choose the folder with Aquarium.exe and the PAC files."
+msgstr "Aquarium.exe と PAC ファイルのあるフォルダを選んでください。"
+
+msgid "Found it! Aquarium.exe and %d archives."
+msgstr "見つかりました！ Aquarium.exe と %d 個のアーカイブ。"
+
+msgid "That folder has no Aquarium.exe."
+msgstr "このフォルダには Aquarium.exe がありません。"
+
+msgid "That folder is missing %s."
+msgstr "このフォルダには %s がありません。"
+
+msgid "Not enough free space: %s needed, %s free."
+msgstr "空き容量が足りません。必要 %s、空き %s。"
+
+msgid "Space needed"
+msgstr "必要な容量"
+
+msgid "Free space"
+msgstr "空き容量"
+
+msgid "Show a welcome scene while installing"
+msgstr "インストール中にウェルカムシーンを表示する"
+
+msgid "A previous installation was interrupted. Install again to finish it: what was already unpacked is kept."
+msgstr "前回のインストールが中断されました。もう一度インストールすると、展開済みの部分はそのまま続きから進みます。"
+
+msgid "Original AQUARIUM folder"
+msgstr "元の あくありうむ。 のフォルダ"
+
+msgid "Use this folder"
+msgstr "このフォルダを使う"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Stopping..."
+msgstr "停止しています…"
+
+msgid "Checking the original files..."
+msgstr "元のファイルを確認しています…"
+
+msgid "Unpacking %s..."
+msgstr "%s を展開しています…"
+
+msgid "Preparing the title screen..."
+msgstr "タイトル画面を準備しています…"
+
+msgid "Preparing the story..."
+msgstr "ストーリーを準備しています…"
+
+msgid "Finishing..."
+msgstr "仕上げています…"
+
+msgid "Ready!"
+msgstr "準備完了！"
+
+msgid "Stop the installation?"
+msgstr "インストールを中止しますか？"
+
+msgid "What was already unpacked is kept, and the next installation goes on from there."
+msgstr "展開済みの部分は残り、次回はその続きから進みます。"
+
+msgid "Exit AQUARIUM?"
+msgstr "あくありうむ。を終了しますか？"
+
+msgid "The installation stopped."
+msgstr "インストールが止まりました。"
+
+msgid "The installation was cancelled."
+msgstr "インストールを中止しました。"
+
+msgid "Retry"
+msgstr "再試行"
+
+msgid "Copy details"
+msgstr "詳細をコピー"
+
+msgid "Copied."
+msgstr "コピーしました。"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "The folder is no longer usable. Choose it again."
+msgstr "フォルダが使えなくなりました。もう一度選んでください。"
+
+msgid "%s is missing."
+msgstr "%s が見つかりません。"
+
+msgid "%s could not be opened."
+msgstr "%s を開けませんでした。"
+
+msgid "%s is damaged or from another version."
+msgstr "%s が壊れているか、別のバージョンです。"
+
+msgid "Not enough free space."
+msgstr "空き容量が足りません。"
+
+msgid "Could not write to the game data folder."
+msgstr "ゲームデータのフォルダに書き込めませんでした。"
+
+msgid "Could not unpack %s."
+msgstr "%s を展開できませんでした。"
+
+msgid "Could not prepare the title screen."
+msgstr "タイトル画面を準備できませんでした。"
+
+msgid "Could not prepare the story."
+msgstr "ストーリーを準備できませんでした。"
+
+msgid "Could not finish the installation."
+msgstr "インストールを完了できませんでした。"
+
+msgid "Could not start the installation."
+msgstr "インストールを開始できませんでした。"

@@ -1,0 +1,409 @@
+extends RefCounted
+## Draws a stage picture from the PC's visual rows and sprite files.
+## Camera, verified against the original: cam = row base + script (x, y) x the row's movement scale
+## (columns 5 and 6, percent), and the zoom is applied about the image centre, so the visible region
+## starts at centre + (cam - centre) / zoom.
+
+const ImageSource := preload("res://presentation/image_source.gd")
+const Table := preload("res://config/button_table.gd")
+const Cache := preload("res://presentation/asset_cache.gd")
+const Limits := preload("res://presentation/resource_limits.gd")
+const SpritePages := preload("res://presentation/sprite_pages.gd")
+const MovieFrames := preload("res://presentation/movie_frames.gd")
+const StandView := preload("res://story/story_stand_view.gd")
+const SCREEN := Vector2(1920, 1080)
+const SCREEN_TARGET := -999 # same value as the stage's whole-picture jitter
+
+static var _cache: Cache # one for the whole game
+
+var _rows: Array = []
+var _root := ""
+var _views := {} # visual row -> what it is made of (no pixels)
+var _rules := {}
+var _sprites := {}
+var _held := {} # canvas -> {frame, textures}: what is on a canvas outlives the cache's dropping it
+var _stand_view := StandView.new()
+var _movies := MovieFrames.new()
+
+
+static func cache() -> Cache:
+	if _cache == null:
+		_cache = Cache.new(Limits.image_bytes())
+	return _cache
+
+
+## Forgets what was last drawn on each canvas, so that dropping from the cache frees it.
+func let_go() -> void:
+	_held.clear()
+
+
+## Waits for the pictures being built and drops all of them.
+static func release() -> void:
+	if _cache != null:
+		_cache.shutdown()
+		_cache = null
+
+
+## Loads the tables and checks that the files of whichever pictures are asked for are there.
+func setup(root: String, pictures: Array = []) -> bool:
+	if _rows.is_empty() or _root != root:
+		var table := Table.new().load_table(root.path_join("config/visual.dat"))
+		if not table.ok:
+			return false
+		_root = root
+		_movies.setup(root)
+		_rows = table.rows
+		_views.clear()
+		_sprites.clear()
+	for picture: Dictionary in pictures:
+		var stands: Dictionary = picture.get("stands", {})
+		if not stands.is_empty() and not (_stand_view.setup(root) and _stand_view.ready(stands)):
+			return false
+		if picture.background != null and _view(picture.background.row).is_empty():
+			return false
+		for layer: Dictionary in picture.layers.values():
+			if (layer.kind == "cg" and _view(layer.row).is_empty()) or (layer.kind == "spm" and _sprite(layer.name) == null):
+				return false
+	return true
+
+
+## What drawing `picture` takes from the cache, as [key, build] pairs.
+func needs(picture: Dictionary) -> Array:
+	var wanted: Array = []
+	var background: Variant = picture.background
+	if background != null:
+		_need_view(wanted, background.row, background.gray)
+	var marks: Array = []
+	for layer: Dictionary in picture.layers.values():
+		if layer.kind == "cg":
+			_need_view(wanted, layer.row, false)
+		elif layer.kind == "spm":
+			marks.append(layer.name)
+		elif layer.kind == "object":
+			wanted.append(_sheet(layer.name))
+	for plane: Dictionary in picture.get("planes", {}).values():
+		wanted.append_array(needs(plane))
+	for mark: Dictionary in picture.get("groups", []):
+		if not marks.has(mark.name):
+			marks.append(mark.name)
+	var stands: Dictionary = picture.get("stands", {})
+	if not stands.is_empty() and _stand_view.setup(_root):
+		for sprite: Dictionary in StandView.order(stands):
+			wanted.append_array(_stand_view.needs(sprite))
+	for name: String in marks:
+		var sprite: SpritePages = _sprite(name)
+		if sprite != null:
+			for image: String in sprite.image_names():
+				wanted.append(_sheet(image))
+	return wanted
+
+
+## Whether `picture` can be drawn without building anything on the main thread.
+func ready(picture: Dictionary) -> bool:
+	return needs(picture).all(func(need: Array) -> bool: return cache().has(need[0]) or cache().failed(need[0]))
+
+
+## Asks the workers for what `picture` takes; returns the keys.
+func request(picture: Dictionary, priority := 0) -> Array:
+	var keys: Array = []
+	for need: Array in needs(picture):
+		cache().request(need[0], need[1], priority)
+		keys.append(need[0])
+	return keys
+
+
+## Draws `picture` (a stage's picture or state) into `destination`. `outer` is the transform the caller
+## draws with, restored before returning.
+func draw_picture(canvas: CanvasItem, picture: Dictionary, destination: Rect2, opacity := 1.0,
+		outer := Transform2D.IDENTITY) -> void:
+	var offsets: Dictionary = picture.get("offsets", {})
+	var base := outer * Transform2D(0.0, destination.size / SCREEN, 0.0, destination.position)
+	var zoom: float = picture.get("screen_zoom", 1.0)
+	if zoom != 1.0:
+		base *= Transform2D(0.0, Vector2.ONE * zoom, 0.0, SCREEN / 2.0 * (1.0 - zoom))
+	var screen_offset: Vector2 = offsets.get(SCREEN_TARGET, Vector2.ZERO)
+	# The screen zoom is the camera's: pictures show a larger or smaller part of themselves, while
+	# what stands in front is scaled about the screen's centre.
+	var full := outer * Transform2D(0.0, destination.size / SCREEN, 0.0, destination.position)
+	canvas.draw_set_transform_matrix(full)
+	canvas.draw_rect(Rect2(Vector2.ZERO, SCREEN), Color(Color.BLACK, opacity))
+	var background: Variant = picture.background
+	if background != null:
+		_draw_visual(canvas, background.row, Vector2(background.x, background.y),
+			Vector2.ONE * zoom_factor(background.zoom), screen_offset, opacity, background.gray, zoom)
+	var ids: Array = picture.layers.keys()
+	ids.sort()
+	# Picture layers, then the standing sprites, then the effects (the emotion marks) over them.
+	var stands: Dictionary = picture.get("stands", {})
+	ids.sort_custom(func(a: int, b: int) -> bool:
+		var effect_a: bool = picture.layers[a].kind != "cg"
+		var effect_b: bool = picture.layers[b].kind != "cg"
+		return effect_b if effect_a != effect_b else a < b)
+	var stands_drawn := stands.is_empty()
+	for id: int in ids:
+		var layer: Dictionary = picture.layers[id]
+		if not stands_drawn and layer.kind != "cg":
+			_draw_stands(canvas, stands, base, screen_offset + world_offset(picture), opacity)
+			stands_drawn = true
+		var offset: Vector2 = Vector2(layer.x, layer.y) + offsets.get(id, Vector2.ZERO) + screen_offset
+		var alpha: float = layer.alpha * opacity
+		var scale := Vector2(layer.scale_x, layer.scale_y)
+		if layer.get("mirror_x", false):
+			scale.x = -scale.x
+		if layer.get("mirror_y", false):
+			scale.y = -scale.y
+		if layer.kind == "cg":
+			canvas.draw_set_transform_matrix(full)
+			_draw_visual(canvas, layer.row, Vector2.ZERO, scale, offset, alpha, false, zoom)
+			continue
+		if layer.kind == "movie":
+			_draw_movie(canvas, layer, full, offset, alpha, scale)
+			continue
+		if layer.kind == "object":
+			if not layer.mask: # a mask is drawn by nobody: the plane view shows its plane through it
+				var texture := _fetch(_sheet(layer.name), canvas)
+				if texture != null:
+					# A picture is flipped about its own middle, so it stays where it was.
+					var size := texture.get_size() * scale.abs()
+					var pivot := offset + Vector2(size.x if scale.x < 0.0 else 0.0, size.y if scale.y < 0.0 else 0.0)
+					canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, pivot))
+					canvas.draw_texture(texture, Vector2.ZERO, Color(1, 1, 1, alpha))
+			continue
+		# Effects are placed in the camera's world; the exclamation mark shows it on a shifted picture.
+		if not layer.get("screen", false):
+			offset += world_offset(picture)
+		var sprite: SpritePages = _sprite(layer.name)
+		if sprite != null:
+			for image: String in sprite.image_names():
+				sprite.set_texture(image, _fetch(_sheet(image), canvas))
+			canvas.draw_set_transform_matrix(base * Transform2D(deg_to_rad(layer.angle), scale, 0.0, offset))
+			var shown: int = sprite.cell_page(layer.page, layer.cell) if layer.has("cell") \
+				else sprite.page_at(layer.page, layer.get("age", -1.0))
+			if layer.has("wave"):
+				sprite.draw_page_waved(canvas, shown, Vector2.ZERO, alpha, layer.wave)
+			else:
+				sprite.draw_page(canvas, shown, Vector2.ZERO, alpha)
+	if not stands_drawn:
+		_draw_stands(canvas, stands, base, screen_offset + world_offset(picture), opacity)
+	_draw_marks(canvas, picture, base, screen_offset + world_offset(picture), opacity)
+	canvas.draw_set_transform_matrix(full)
+	var cover: float = picture.get("fade", 0.0)
+	if cover > 0.0:
+		canvas.draw_rect(Rect2(Vector2.ZERO, SCREEN), Color(Color.BLACK, cover * opacity))
+	var glare: float = picture.get("flash", 0.0)
+	if glare > 0.0:
+		canvas.draw_rect(Rect2(Vector2.ZERO, SCREEN), Color(Color.WHITE, minf(glare, 1.0) * opacity))
+	canvas.draw_set_transform_matrix(outer)
+	_movies.prune()
+
+
+## The picture file of a plane's mask object (alpha is what shows), or null.
+func mask_of(plane: Dictionary, canvas: CanvasItem) -> Dictionary:
+	for layer: Dictionary in plane.layers.values():
+		if layer.kind == "object" and layer.mask:
+			var texture := _fetch(_sheet(layer.name), canvas)
+			return {"texture": texture, "alpha": layer.alpha, "x": layer.x, "y": layer.y} if texture != null else {}
+	return {}
+
+
+## A movie object: placed on the screen, not in the camera's world. NMV rows are stored bottom-up, so
+## the transform turns the picture over; a render scale of 200 shows the file at twice its size.
+func _draw_movie(canvas: CanvasItem, layer: Dictionary, full: Transform2D, offset: Vector2, alpha: float,
+		scale: Vector2) -> void:
+	if layer.get("full", false):
+		var tint: Array = layer.color
+		canvas.draw_set_transform_matrix(full)
+		canvas.draw_rect(Rect2(Vector2.ZERO, SCREEN), Color8(tint[0], tint[1], tint[2], 255))
+	var texture := _movies.texture(canvas, layer)
+	if texture == null:
+		return
+	canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, offset))
+	var size := Vector2(layer.w, layer.h) * float(layer.scale) / 100.0
+	if layer.media == "nmv":
+		canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, offset)
+			* Transform2D(0.0, Vector2(1.0, -1.0), 0.0, Vector2(0.0, size.y)))
+		canvas.draw_texture_rect(texture, Rect2(Vector2.ZERO, size), false, Color(1, 1, 1, alpha))
+	else:
+		canvas.draw_texture_rect_region(texture, Rect2(Vector2.ZERO, size), Rect2(Vector2.ZERO, Vector2(layer.w, layer.h)),
+			Color(1, 1, 1, alpha))
+
+
+func _draw_stands(canvas: CanvasItem, stands: Dictionary, base: Transform2D, offset: Vector2, opacity: float) -> void:
+	if _stand_view.setup(_root):
+		_stand_view.draw(canvas, stands, base, offset, opacity, _fetch.bind(canvas))
+
+
+## How far the camera has moved what stands in front of the background.
+static func world_offset(picture: Dictionary) -> Vector2:
+	var background: Variant = picture.get("background")
+	return -Vector2(background.x, background.y) if background != null else Vector2.ZERO
+
+
+## A background's zoom as the engine keeps it: in 256ths, rounded down (measured: 105 % shows 268/256).
+static func zoom_factor(percent: float) -> float:
+	return floorf(percent * 256.0 / 100.0) / 256.0
+
+
+## The region seen under a screen zoom: the same centre, 1 / zoom as large.
+static func zoomed_out(seen: Rect2, zoom: float) -> Rect2:
+	var size := seen.size / zoom
+	return Rect2(seen.get_center() - size / 2.0, size)
+
+
+## A transition's rule image (system/ruleNN.fil: width, height, one grey byte per pixel).
+func rule(number: int) -> Texture2D:
+	if not _rules.has(number):
+		var path := _root.path_join("system/rule%02d.fil" % number)
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if bytes.size() < 8 or bytes.size() != 8 + bytes.decode_u32(0) * bytes.decode_u32(4):
+			push_error("Not a rule image: " + path)
+			return null
+		_rules[number] = ImageTexture.create_from_image(Image.create_from_data(
+			bytes.decode_u32(0), bytes.decode_u32(4), false, Image.FORMAT_L8, bytes.slice(8)))
+	return _rules[number]
+
+
+## The region of a row's image that a camera sees, in image pixels.
+func crop(row: int, camera: Vector2, zoom: Vector2) -> Rect2:
+	var view := _view(row)
+	if view.is_empty() or view.key.is_empty() or zoom.x <= 0.0 or zoom.y <= 0.0:
+		return Rect2()
+	var centre: Vector2 = view.size / 2.0
+	var origin: Vector2 = view.origin
+	var travel: Vector2 = view.travel
+	return Rect2(centre + (origin + camera * travel - centre) / zoom, SCREEN / zoom)
+
+
+## Draws one visual row, seen by a camera, onto the 1920x1080 screen.
+func _draw_visual(canvas: CanvasItem, row: int, camera: Vector2, zoom: Vector2, offset: Vector2,
+		opacity: float, gray := false, screen_zoom := 1.0) -> void:
+	var seen := crop(row, camera, zoom)
+	if not seen.has_area():
+		return
+	seen.position -= offset / zoom
+	seen = zoomed_out(seen, screen_zoom)
+	var view := _view(row)
+	var texture := _fetch(_view_need(view, gray), canvas)
+	if texture != null:
+		_draw_cropped(canvas, texture, seen, Color(view.tint, opacity))
+
+
+## Draws the part of a texture which falls inside `area`, given in the texture's pixels.
+func _draw_cropped(canvas: CanvasItem, texture: Texture2D, area: Rect2, tint: Color) -> void:
+	var region := Rect2(Vector2.ZERO, texture.get_size()).intersection(area)
+	if not region.has_area():
+		return
+	var scale := SCREEN / area.size
+	canvas.draw_texture_rect_region(texture, Rect2((region.position - area.position) * scale, region.size * scale),
+		region, tint)
+
+
+func _view(row: int) -> Dictionary:
+	if _views.has(row):
+		return _views[row]
+	if row < 0 or row >= _rows.size():
+		push_error("visual.dat has no row %d" % row)
+		return {}
+	var data: Array = _rows[row]
+	var base := str(data[8]).to_lower()
+	var overlay := str(data[9]).to_lower()
+	var size := Vector2.ZERO
+	var paths: Array = []
+	if not base.is_empty():
+		for name: String in [base, overlay]:
+			if name.is_empty():
+				continue
+			var path := "visual/" + name
+			if not ImageSource.has(path):
+				push_error("Missing visual: " + name)
+				return {}
+			paths.append(path)
+		size = Vector2(ImageSource.size(paths[0]))
+	_views[row] = {"paths": paths, "at": Vector2i(data[10], data[11]), "size": size,
+		"key": "" if base.is_empty() else "view:%s+%s@%d,%d" % [base, overlay, data[10], data[11]],
+		"origin": Vector2(data[3], data[4]), "travel": Vector2(data[5], data[6]) / 100.0,
+		"tint": Color8(data[0], data[1], data[2])}
+	return _views[row]
+
+
+func _need_view(wanted: Array, row: int, gray: bool) -> void:
+	var view := _view(row)
+	if not view.is_empty() and not view.key.is_empty():
+		wanted.append(_view_need(view, gray))
+
+
+func _view_need(view: Dictionary, gray: bool) -> Array:
+	return [view.key + (":gray" if gray else ""), _compose.bind(view.paths, view.at, gray)]
+
+
+## A row's picture. Its overlay is composed into it once: drawn separately, filtering leaves outlines.
+## Runs on a worker thread.
+static func _compose(paths: Array, at: Vector2i, gray: bool) -> Image:
+	var image := ImageSource.image(paths[0])
+	if image == null:
+		return null
+	if paths.size() > 1:
+		var top := ImageSource.image(paths[1])
+		if top == null:
+			return null
+		image.convert(Image.FORMAT_RGBA8)
+		top.convert(Image.FORMAT_RGBA8)
+		image.blend_rect(top, Rect2i(Vector2i.ZERO, top.get_size()), at)
+	return _grayscale(image) if gray else image
+
+
+## The original's black and white uses the BT.601 luma weights (fitted on its own frame).
+static func _grayscale(image: Image) -> Image:
+	image.convert(Image.FORMAT_RGBA8)
+	var data := image.get_data()
+	for index in range(0, data.size(), 4):
+		var luma := (data[index] * 299 + data[index + 1] * 587 + data[index + 2] * 114 + 500) / 1000
+		data[index] = luma
+		data[index + 1] = luma
+		data[index + 2] = luma
+	return Image.create_from_data(image.get_width(), image.get_height(), false, Image.FORMAT_RGBA8, data)
+
+
+func _sheet(image: String) -> Array:
+	var path := "system/" + image.to_lower()
+	return ["sheet:" + image.to_lower(), _compose.bind([path], Vector2i.ZERO, false)]
+
+
+## The texture for a [key, build] pair, built here and now if nothing asked for it in time.
+func _fetch(need: Array, canvas: CanvasItem) -> Texture2D:
+	var texture := cache().load_now(need[0], need[1])
+	if texture != null:
+		var id := canvas.get_instance_id()
+		var frame := Engine.get_process_frames()
+		if not _held.has(id) or _held[id].frame != frame:
+			_held[id] = {"frame": frame, "textures": []}
+		_held[id].textures.append(texture)
+	return texture
+
+
+## A sprite sheet's pages and pieces; its pictures come from the cache when it is drawn.
+## The object groups' marks, over everything else of the stage.
+func _draw_marks(canvas: CanvasItem, picture: Dictionary, base: Transform2D, offset: Vector2, opacity: float) -> void:
+	for mark: Dictionary in picture.get("groups", []):
+		var sprite: SpritePages = _sprite(mark.name)
+		if sprite == null or mark.alpha <= 0.0:
+			continue
+		for image: String in sprite.image_names():
+			sprite.set_texture(image, _fetch(_sheet(image), canvas))
+		canvas.draw_set_transform_matrix(base * Transform2D(deg_to_rad(mark.angle),
+			Vector2(mark.scale_x, mark.scale_y), 0.0, offset + Vector2(mark.x, mark.y)))
+		sprite.draw_page(canvas, sprite.page_at(mark.page, float(mark.age)), Vector2.ZERO, mark.alpha * opacity)
+
+
+func _sprite(name: String) -> SpritePages:
+	if not _sprites.has(name):
+		var sprite := SpritePages.new()
+		if not sprite.open(_root.path_join("system/" + name)):
+			push_error("Missing sprite: " + name)
+			return null
+		for image: String in sprite.image_names():
+			if not ImageSource.has("system/" + image.to_lower()):
+				push_error("Missing sprite image: " + image)
+				return null
+		_sprites[name] = sprite
+	return _sprites[name]
