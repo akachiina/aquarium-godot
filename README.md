@@ -49,7 +49,7 @@ cannot run without it!!
 You also need about 4 GB free. That is the space the extracted files take.
 
 1. Clone the repository and open the `aquarium-godot` folder in
-   [Godot 4.7.2](https://godotengine.org/download/archive/4.7.2-stable/).
+   [Godot 4.8](https://godotengine.org/download/archive/4.8-stable/).
 2. Run the project. The first launch opens the INSTALL MENU.
 3. Choose the folder that holds your copy (the one with `Aquarium.exe` and the 14 required
    `.pac` files), then press INSTALL. The `Manual/` folder is optional.

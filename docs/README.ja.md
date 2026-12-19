@@ -48,7 +48,7 @@ NeXASエンジンで作られたエンターグラムのビジュアルノベル
 あわせて約4GBの空き容量が必要です。これは展開後のファイルが使用する容量です。
 
 1. リポジトリをクローンし、`aquarium-godot` フォルダを
-   [Godot 4.7.2](https://godotengine.org/download/archive/4.7.2-stable/) で開きます。
+   [Godot 4.8](https://godotengine.org/download/archive/4.8-stable/) で開きます。
 2. プロジェクトを実行します。初回起動時にINSTALL MENUが開きます。
 3. お手持ちのゲームのフォルダ（`Aquarium.exe` と必要な14個の `.pac` ファイルが入っているフォルダ）を選び、
    INSTALLを押します。`Manual/` フォルダはなくても構いません。

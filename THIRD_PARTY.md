@@ -9,7 +9,7 @@ original game files that the installer keeps.
 
 ## Godot Engine
 
-- Version: 4.7.2
+- Version: 4.8
 - Licence: MIT
 - Copyright © 2014-2026 Godot Engine contributors; © 2007-2014 Juan Linietsky, Ariel Manzur.
 - Source: <https://github.com/godotengine/godot>

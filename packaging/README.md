@@ -33,7 +33,7 @@ strictly increasing versionCode without changing package or signer.
    Use only a private signing session: no shell tracing, logs, secret
    on argv, commit, source ZIP, preset or credential fallback.
    Missing/mismatched key means stop, not generate a new ID or signer.
-2. Use Godot 4.7.2 and matching Android export templates. Set the Android
+2. Use Godot 4.8 and matching Android export templates. Set the Android
    SDK and Java SDK paths in the Godot editor; put Android SDK Build
    Tools on PATH. Copy only the Godot project to an external disposable
    stage. Optional `--icons /private/icons` supplies the authentic art
