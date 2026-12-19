@@ -23,7 +23,7 @@ const DEFAULTS := {
 	"option_187": 188, "option_189": 190,
 	"mouse_cursor": 478, "confine_mouse_fullscreen": true,
 	"mouse_wheel_speed": 473, "numpad_arrows": true,
-	"ui_language": "en", "exit_message": 1,
+	"ui_language": "en", "exit_message": 1, "cg_slideshow_speed": 0,
 	"save_panel": 146, "quick_config_panel": 148,
 	"option_152": 153, "option_154": 155, "option_156": 157,
 	"textbox_opacity": 75, "option_167": 168, "option_169": 170, "option_171": 172,
@@ -41,12 +41,21 @@ const RESOLUTIONS := [
 var _path: String
 var _config := ConfigFile.new()
 var _focused := true
+## The original keeps the gallery bar pinned only for the current session.
+var cg_slideshow_pinned := false
+## A speed bar starts with its System.dat pin until the player toggles it this session.
+var speed_bar_pins: Dictionary[String, bool] = {}
 
 
 func _init(path := "user://settings.cfg") -> void:
 	_path = path
-	if FileAccess.file_exists(path) and _config.load(path) != OK:
+	var readable := not FileAccess.file_exists(path) or _config.load(path) == OK
+	if not readable:
 		_config = ConfigFile.new()
+	if _config.get_value("preferences", "ui_language", "") not in ["en", "jp"]:
+		_config.set_value("preferences", "ui_language", _device_ui_language())
+		if readable:
+			_save()
 	for key: String in AUDIO_BUSES:
 		var bus_name: String = AUDIO_BUSES[key]
 		if AudioServer.get_bus_index(bus_name) == -1:
@@ -55,8 +64,14 @@ func _init(path := "user://settings.cfg") -> void:
 		_apply_audio(key)
 
 
+static func _device_ui_language() -> String:
+	return "jp" if OS.get_locale_language() == "ja" else "en"
+
+
 func value(key: String, fallback: Variant = null) -> Variant:
 	var default: Variant = DEFAULTS.get(key, fallback)
+	if key == "window_mode" and OS.has_feature("mobile"):
+		default = 177
 	if not _config.has_section_key("preferences", key):
 		return default
 	var stored: Variant = _config.get_value("preferences", key)
@@ -88,7 +103,10 @@ func reset(keys: Array[String]) -> void:
 	for key: String in keys:
 		if not _config.has_section_key("preferences", key):
 			continue
-		_config.erase_section_key("preferences", key)
+		if key == "ui_language":
+			_config.set_value("preferences", key, _device_ui_language())
+		else:
+			_config.erase_section_key("preferences", key)
 		if AUDIO_BUSES.has(key):
 			_apply_audio(key)
 		elif key == "audio_when_unfocused":
@@ -112,6 +130,12 @@ func apply_display(window: Window) -> void:
 			window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 			window.size = RESOLUTIONS[clampi(int(value("window_size")) - 179, 0, RESOLUTIONS.size() - 1)]
 	window.unresizable = bool(value("lock_window", false))
+
+
+## SYSTEM's screen-saver switch changes this application's display request, not OS power settings.
+func apply_screen_awake() -> void:
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.screen_set_keep_on(bool(value("option_201")))
 
 
 func set_focused(focused: bool) -> void:

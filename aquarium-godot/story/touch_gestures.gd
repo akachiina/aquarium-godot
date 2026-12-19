@@ -7,7 +7,7 @@ extends RefCounted
 ## and another tapping; pinch = two fingers closing or opening; rotate = two fingers turning; multi-tap = a tap
 ## with two fingers. The distances, angle and times below are NOT measured in the original: estimates.
 
-## God has abandoned us
+
 const FLICK_DISTANCE := 60.0 # pixels (the same estimate as the mouse gestures)
 const PINCH_RATIO := 0.75 # the fingers' distance must fall to this (in) or rise to its inverse (out)
 const ROTATE_DEGREES := 20.0
@@ -27,6 +27,18 @@ const SLOT_MULTI_TAP := 9
 
 var _seq := {} # finger index -> {start, position, down, up}: every finger of this sequence, lifted or not
 var _held_when_second := false
+var _claimed := false
+
+
+func cancel() -> void:
+	_seq.clear()
+	_held_when_second = false
+	_claimed = false
+
+
+## A panel owns this contact sequence until its last finger lifts.
+func claim() -> void:
+	_claimed = true
 
 
 ## Feed every touch event; the result comes when the last finger lifts.
@@ -34,10 +46,12 @@ func feed(event: InputEvent, now: float = Time.get_ticks_msec() / 1000.0) -> int
 	if event is InputEventScreenDrag and _seq.has(event.index):
 		_seq[event.index].position = event.position
 	elif event is InputEventScreenTouch:
+		if event.canceled:
+			cancel()
+			return -1
 		if event.pressed:
 			if _lifted_all():
-				_seq.clear()
-				_held_when_second = false
+				cancel()
 			elif _seq.size() == 1:
 				_held_when_second = now - _seq.values()[0].down >= HOLD_SECONDS
 			_seq[event.index] = {"start": event.position, "position": event.position, "down": now, "up": -1.0}
@@ -45,7 +59,7 @@ func feed(event: InputEvent, now: float = Time.get_ticks_msec() / 1000.0) -> int
 			_seq[event.index].position = event.position
 			_seq[event.index].up = now
 			if _lifted_all():
-				return _classify()
+				return -1 if _claimed else _classify()
 	return -1
 
 

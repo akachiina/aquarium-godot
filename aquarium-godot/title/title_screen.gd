@@ -1,14 +1,24 @@
 extends Control
 
+signal exit_requested
 signal config_requested
-signal start_requested
+signal opening_requested(extra: bool, mouse_navigation: bool)
 signal continue_requested
-signal extra_requested
+signal bonus_voice_requested
 signal bonus_requested
+signal entrance_skip_requested
 
 const Pages := preload("res://presentation/sprite_pages.gd")
 const TitleButton := preload("res://title/title_button.gd")
 const Settings := preload("res://config/settings.gd")
+const InputEvents := preload("res://presentation/input_events.gd")
+const Stage := preload("res://story/story_stage.gd")
+const WhiteMix := preload("res://presentation/white_mix.gdshader")
+# title.bin: Fade(200, 0, 1). 200 centiseconds become 120 script ticks.
+const EXIT_FADE_TICKS := 120
+const SKIP_FLASH_TICKS := 30 # title.bin bank 1: Flash(50, 0, 0)
+const SKIP_MENU_READY := 8 # Eight one-tick waits, including the inactive highlight pages.
+const SKIP_MENU_ORDER := ["START", "CONTINUE", "EXTRA", "CONFIG", "BONUS", "END"]
 # The title atlas pages. title.src builds two variants on the clear flag (system flag 13, set by the ending):
 # before it START and CONTINUE are pages 6 and 7 and there is no third button; after it they are 0, 1 and
 # 2 (EXTRA: LoadScript "append"), all three one page apart in the same column. The highlight is 9 pages on.
@@ -26,6 +36,7 @@ const CLEARED_MENU := [
 @onready var _cursor_sound: AudioStreamPlayer = %CursorSound
 @onready var _select_sound: AudioStreamPlayer = %SelectSound
 @onready var _message: AcceptDialog = %Message
+@onready var _startup_flash: ColorRect = %StartupFlash
 
 var _catalog := Pages.new()
 var _assets: RefCounted
@@ -37,8 +48,15 @@ var _active: TitleButton
 var _mouse_navigation := false
 var _opening_config := false
 var _leaving := false
+var _opening_hold: Tween
+var _opening_extra := false
 ## The ending was reached before (system flag 13): the title shows the extra episode.
 var cleared := false
+## Only the actual startup and BONUS callbacks select an authored entrance.
+var entry_mode := "default"
+var publisher_voice := {}
+var _can_skip_entrance := false
+var _entrance_tween: Tween
 
 
 func setup(assets: RefCounted, settings: Settings) -> bool:
@@ -50,8 +68,11 @@ func setup(assets: RefCounted, settings: Settings) -> bool:
 	var active: Texture2D = assets.texture("title.buttons.highlighted")
 	if _logo_image == null or _overlay_image == null or normal == null or active == null:
 		return false
-	if not _catalog.open_catalog(assets.path("title.buttons")):
+	if not _open_button_catalog(assets):
 		return false
+	# CDShowTexture applies its own 0xff level and Master, not the BGM slider.
+	%Video.audio_bus = &"Master"
+	%Video.volume_percent = 255.0 / 256.0 * 100.0
 	if not %Video.prepare(assets.path("title.background")):
 		return false
 	_catalog.set_texture("TitleButton_Off.png", normal)
@@ -62,16 +83,39 @@ func setup(assets: RefCounted, settings: Settings) -> bool:
 	return true
 
 
+## Older Android installs can have empty texture keys in this derived JSON.
+## Reload the installed SPM in place; no archive extraction or save migration is needed.
+func _open_button_catalog(assets: RefCounted) -> bool:
+	var path: String = assets.path("title.buttons")
+	if _catalog.open_catalog(path) and _has_button_images():
+		return true
+	if not _catalog.open(assets.root.path_join("system/title_button.spm")) or not _has_button_images():
+		return false
+	if not _catalog.save_catalog(path):
+		push_warning("Could not refresh the title catalog; using the installed SPM.")
+	return true
+
+
+func _has_button_images() -> bool:
+	var names := _catalog.image_names().map(func(image: String) -> String: return image.to_lower())
+	return names.has("titlebutton_off.png") and names.has("titlebutton_on.png")
+
+
 func _ready() -> void:
 	_logo.texture = _logo_image
 	_overlay.texture = _overlay_image
 	_cursor_sound.stream = AudioStreamOggVorbis.load_from_file(_assets.path("audio.cursor"))
 	_select_sound.stream = AudioStreamOggVorbis.load_from_file(_assets.path("audio.select"))
 	var voice: AudioStreamPlayer = %TitleVoice
-	voice.stream = AudioStreamOggVorbis.load_from_file(_assets.path("title.voice"))
+	var call := AudioStreamOggVorbis.load_from_file(_assets.path("title.voice"))
 	_cursor_sound.bus = &"SystemSound"
 	_select_sound.bus = &"SystemSound"
 	voice.bus = &"SystemVoice"
+	voice.stream = call
+	if publisher_voice.has("stream"):
+		voice.stream = publisher_voice.stream
+		voice.play(float(publisher_voice.position))
+		publisher_voice.clear()
 	for item: Array in _menu():
 		var button := TitleButton.new()
 		button.name = item[0].capitalize()
@@ -83,16 +127,96 @@ func _ready() -> void:
 		_buttons.add_child(button)
 		_buttons_by_order.append(button)
 
-	# Native Godot choreography: black reveal, then staggered button entrances.
-	var animation_speed := float(_settings.value("menu_animation_speed", 50))
-	var entrance := create_tween().set_parallel().set_speed_scale(0.25 + 1.5 * animation_speed / 100.0)
-	entrance.tween_property(_curtain, "modulate:a", 0.0, 1.0)
+	_start_entrance(voice, call)
+
+
+func _start_entrance(voice: AudioStreamPlayer, call: AudioStreamOggVorbis) -> void:
+	var entrance := create_tween().set_parallel()
+	_entrance_tween = entrance
+	var ready_signal: Signal = entrance.finished
+	var lead := 0
+	match entry_mode:
+		"publisher_skip":
+			_curtain.modulate.a = 0.0
+			_set_startup_flash(0.0)
+			_set_title_opacity(0.0, SKIP_FLASH_TICKS, true)
+			entrance.tween_method(_set_startup_flash, 0.0, float(SKIP_FLASH_TICKS), SKIP_FLASH_TICKS / 60.0)
+			entrance.tween_method(_set_title_opacity.bind(SKIP_FLASH_TICKS, true),
+				0.0, float(SKIP_FLASH_TICKS), SKIP_FLASH_TICKS / 60.0)
+		"cold":
+			# FadeIn(50,0) waits while the movie and fog have zero opacity.
+			# Then their opacity and the logo's white *color* decay overlap with the menu entry.
+			lead = cold_lead_frames(float(_settings.value("option_256", 50)))
+			_curtain.modulate.a = 0.0
+			_set_title_opacity(0.0, 60, false)
+			_logo.modulate.a = 0.0
+			var mix := ShaderMaterial.new()
+			mix.shader = WhiteMix
+			_logo.material = mix
+			entrance.tween_method(_set_cold_title, 0.0, 60.0, 1.0).set_delay(lead / 60.0)
+			_can_skip_entrance = true
+		"bonus_return":
+			# Bank 5 starts from an inactive white filter. The objects fade, not the menu buttons.
+			_curtain.modulate.a = 0.0
+			_set_title_opacity(0.0, SKIP_FLASH_TICKS, true)
+			entrance.tween_method(_set_title_opacity.bind(SKIP_FLASH_TICKS, true),
+				0.0, float(SKIP_FLASH_TICKS), SKIP_FLASH_TICKS / 60.0)
+			for button: TitleButton in _buttons_by_order:
+				button.set_entry_tick(30.0)
+			_enable_menu()
+			return
+		_:
+			var animation_speed := float(_settings.value("menu_animation_speed", 50))
+			entrance.set_speed_scale(0.25 + 1.5 * animation_speed / 100.0)
+			entrance.tween_property(_curtain, "modulate:a", 0.0, 1.0)
+	if entry_mode in ["publisher_skip", "cold"]:
+		var gate := create_tween()
+		gate.tween_interval((lead + SKIP_MENU_READY) / 60.0)
+		ready_signal = gate.finished
 	for i in _buttons_by_order.size():
 		var button := _buttons_by_order[i]
-		entrance.tween_method(button.set_entry_tick, 0.0, 30.0, 0.5).set_delay(1.0 + i / 60.0)
-	entrance.finished.connect(_enable_menu)
-	if int(_settings.value("system_voice_enabled")) == 545:
-		entrance.finished.connect(voice.play)
+		var delay := (lead + SKIP_MENU_ORDER.find(button.action)) / 60.0 \
+			if entry_mode in ["publisher_skip", "cold"] else 1.0 + i / 60.0
+		entrance.tween_method(button.set_entry_tick, 0.0, 30.0, 0.5).set_delay(delay)
+	ready_signal.connect(_enable_menu)
+	if int(_settings.value("system_voice_enabled")) == 545 and call != null:
+		ready_signal.connect(func() -> void:
+			voice.stream = call
+			voice.play())
+
+
+## CFade(50cs) follows the native CONFIG effect speed, unlike layer opacity and Flash.
+static func cold_lead_frames(effect_speed: float) -> int:
+	return Stage.transition_frames(30, roundi(clampf(effect_speed, 0.0, 100.0) * 32.0 / 100.0))
+
+
+func _set_title_opacity(ticks: float, duration: int, include_logo: bool) -> void:
+	var tick := clampi(floori(ticks), 0, duration)
+	var level := floorf(256.0 * tick / duration) / 256.0
+	%Video.modulate.a = level
+	_overlay.modulate.a = level
+	if include_logo:
+		_logo.modulate.a = level
+
+
+func _set_cold_title(ticks: float) -> void:
+	_set_title_opacity(ticks, 60, false)
+	_logo.modulate.a = 1.0
+	var amount := 256 - int(256.0 * clampi(floori(ticks), 0, 60) / 60.0)
+	(_logo.material as ShaderMaterial).set_shader_parameter("white_level", minf(1.0, amount / 255.0))
+
+
+## Bank 1's zero-time FadeIn finishes the rising filter before the title is installed.
+## The next Flash goes from 256 to zero using the signed native counter.
+static func startup_flash_level(ticks: float) -> int:
+	var tick := clampi(floori(ticks), 0, SKIP_FLASH_TICKS)
+	return 256 - int(256.0 * tick / SKIP_FLASH_TICKS)
+
+
+func _set_startup_flash(ticks: float) -> void:
+	var level := startup_flash_level(ticks)
+	_startup_flash.visible = level > 0
+	_startup_flash.modulate.a = minf(1.0, level / 255.0)
 
 
 func _menu() -> Array:
@@ -100,6 +224,7 @@ func _menu() -> Array:
 
 
 func _enable_menu() -> void:
+	_can_skip_entrance = false
 	for i in _buttons_by_order.size():
 		var button := _buttons_by_order[i]
 		button.disabled = false
@@ -125,6 +250,22 @@ func set_config_overlay(open: bool) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _can_skip_entrance and ((event is InputEventScreenTouch and event.pressed) \
+			or (event is InputEventMouseButton and event.pressed \
+			and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT])):
+		_can_skip_entrance = false
+		get_viewport().set_input_as_handled()
+		entrance_skip_requested.emit()
+		return
+	if _opening_hold != null:
+		get_viewport().set_input_as_handled()
+		if event is InputEventMouseMotion:
+			_mouse_navigation = true
+		if event.device != InputEvent.DEVICE_ID_EMULATION and InputEvents.is_advance(event) \
+				and not event.is_echo() and (not event is InputEventScreenTouch or event.pressed):
+			_mouse_navigation = event is InputEventMouseButton
+			_finish_opening_hold()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and \
 			int(event.physical_keycode) == int(_settings.value("keyboard_344", 0)) \
 			and event.physical_keycode != 0 and not _buttons_by_order[0].disabled:
@@ -170,52 +311,90 @@ func _select(button: TitleButton, sound: bool) -> void:
 			_cursor_sound.play()
 
 
+func prepare_for_exit() -> void:
+	%Video.set_playback_active(false)
+	%TitleVoice.stop()
+
+
 func _pressed(button: TitleButton) -> void:
 	if _opening_config or _leaving:
 		return
 	button.flash_selection()
 	_select_sound.play()
 	if button.action == "END":
-		if int(_settings.value("confirm_exit")) == 243:
-			var confirmation := ConfirmationDialog.new()
-			confirmation.title = "AQUARIUM"
-			confirmation.dialog_text = "Exit the game?"
-			confirmation.confirmed.connect(get_tree().quit)
-			confirmation.canceled.connect(confirmation.queue_free)
-			add_child(confirmation)
-			confirmation.popup_centered()
-		else:
-			get_tree().quit()
+		# Title.bin bank 3 calls Exit(1) directly; the footer's confirmation isn't part of this path.
+		_leaving = true
+		set_config_overlay(true)
+		exit_requested.emit()
 		return
 	if button.action == "CONFIG":
 		_open_config()
 		return
-	if button.action == "START" or button.action == "EXTRA":
+	if button.action in ["START", "EXTRA", "BONUS"]:
 		_leaving = true
+		if int(_settings.value("system_voice_enabled")) == 545:
+			if button.action == "START":
+				_play_menu_voice("02069")
+			elif button.action == "BONUS":
+				%TitleVoice.stop()
+				bonus_voice_requested.emit() # The bonus greeting outlives the title screen.
 		set_config_overlay(true)
-		# The original darkens for about 1.2 s (recorded) before the story; the story screen is then
-		# built while all is black. Scaled by the menu speed like the entrance.
-		var speed := float(_settings.value("menu_animation_speed", 50))
-		var fade := create_tween().set_speed_scale(0.25 + 1.5 * speed / 100.0)
-		fade.tween_property(_curtain, "modulate:a", 1.0, 1.2)
+		# This is the script's black fade, not a menu animation. Keep its 2:1 tick ratio to Wait(100, 0).
+		var ticks := 30 if button.action == "BONUS" else EXIT_FADE_TICKS
+		var fade := create_tween()
+		fade.tween_method(_set_exit_fade.bind(ticks), 0.0, float(ticks), ticks / 60.0)
 		await fade.finished
-		if button.action == "EXTRA":
-			extra_requested.emit()
-		else:
-			start_requested.emit()
+		%Video.set_playback_active(false) # title.bin deletes the movie object before Wait(100, 0).
+		if button.action == "BONUS":
+			bonus_requested.emit() # Bank 4 opens the gallery directly after clearing the title.
+			return
+		# title.bin explicitly waits a second on black after the title transition. Mode 0 accepts advance.
+		_opening_extra = button.action == "EXTRA"
+		_opening_hold = create_tween()
+		_opening_hold.tween_interval(1.0)
+		_opening_hold.finished.connect(_finish_opening_hold)
+		set_process_input(true)
 		return
 	if button.action == "CONTINUE":
 		continue_requested.emit()
 		return
-	if button.action == "BONUS":
-		bonus_requested.emit()
-		return
 	show_message("This menu action is not handled yet.\nThe programmer has a nap. Hold out! Programmer!")
+
+
+## Authored calls use the same system-voice channel as the title. EXTRA has no call.
+func _play_menu_voice(clip: String) -> void:
+	var path: String = _assets.root.path_join("system/%s.ogg" % clip)
+	if FileAccess.file_exists(path):
+		var stream := AudioStreamOggVorbis.load_from_file(path)
+		if stream != null:
+			%TitleVoice.stream = stream
+			%TitleVoice.play()
+
+
+## The native visibility counter subtracts trunc(256 * tick / duration) from 256.
+static func exit_fade_opacity(ticks: float, duration := EXIT_FADE_TICKS) -> float:
+	var tick := clampi(floori(ticks), 0, duration)
+	return floorf(tick * 256.0 / duration) / 256.0
+
+
+func _set_exit_fade(ticks: float, duration: int) -> void:
+	_curtain.modulate.a = exit_fade_opacity(ticks, duration)
+
+
+func _finish_opening_hold() -> void:
+	_opening_hold.kill()
+	_opening_hold = null
+	set_process_input(false)
+	opening_requested.emit(_opening_extra, _mouse_navigation)
 
 
 func cancel_start() -> void:
 	if _leaving:
+		if _opening_hold != null:
+			_opening_hold.kill()
+			_opening_hold = null
 		_leaving = false
+		%Video.set_playback_active(true)
 		_curtain.modulate.a = 0.0
 		set_config_overlay(false)
 

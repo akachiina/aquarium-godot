@@ -5,6 +5,7 @@ extends RefCounted
 
 const Library := preload("res://story/story_library.gd")
 const Stage := preload("res://story/story_stage.gd")
+const Progress := preload("res://story/story_progress.gd")
 const SAVE_VERSION := 2
 const OLD_SCENE := "usual_dream" # what version 1 saves call the opening
 const STEP_LIMIT := 20000
@@ -328,9 +329,17 @@ func _return_to(mark: Dictionary, stage: Dictionary) -> bool:
 ## What a save holds. The screen and the backlog are worked out again from it.
 func snapshot(text_complete: bool) -> Dictionary:
 	var beat: String = choice.id if not choice.is_empty() else lines.back().id if not lines.is_empty() else ""
-	return {"version": SAVE_VERSION, "scene": scene_name(), "beat": beat, "text_complete": text_complete,
+	return {"version": SAVE_VERSION, "language": language, "scene": scene_name(), "beat": beat, "text_complete": text_complete,
 		"flags": _flags.duplicate(true), "entry": _entry.duplicate(true), "choices": _choices.duplicate(true),
 		"history": _history.duplicate(true)}
+
+
+## Older saves can be missing the locale. Do not take a corrupt value as a script language.
+static func language_of(saved: Dictionary, fallback: String) -> String:
+	var code := str(saved.get("language", ""))
+	if code in ["jp", "en"]:
+		return code
+	return "jp" if not opening_scene_of(saved).is_empty() else fallback
 
 
 ## Rebuilds the position a save describes, without playing anything. False leaves this runner as it was.
@@ -349,7 +358,8 @@ func restore(saved: Dictionary) -> bool:
 		rebuilt._history = rebuilt._history + [past]
 		screen = rebuilt.picture()
 	rebuilt._history = data.history
-	if not rebuilt._replay(data.scene, data.entry, data.choices, data.beat):
+	var beat := Progress.localized_beat(data.beat, str(saved.get("language", "")), language)
+	if not rebuilt._replay(data.scene, data.entry, data.choices, beat):
 		return false
 	lines = rebuilt.lines
 	choice = rebuilt.choice
@@ -447,6 +457,8 @@ static func _normalized(saved: Dictionary) -> Dictionary:
 		fresh["blur"] = saved.entry.blur
 	if saved.entry.get("groups") is Dictionary:
 		fresh["groups"] = saved.entry.groups
+	if saved.entry.get("loop_levels") is Dictionary:
+		fresh["loop_levels"] = saved.entry.loop_levels
 	return {"scene": saved.scene, "beat": saved.beat, "entry": fresh, "choices": saved.choices,
 		"history": saved.history, "flags": saved.flags}
 
@@ -472,7 +484,23 @@ static func card_of(runner: RefCounted) -> Dictionary:
 
 ## The scene a save stands in, or "" when it is not a save.
 static func scene_of(saved: Dictionary) -> String:
-	return _normalized(saved).get("scene", "")
+	var opening := opening_scene_of(saved)
+	return _normalized(saved).get("scene", "") if opening.is_empty() else opening
+
+
+## The opening menu has no narrative beat or selected language yet.
+static func opening_scene_of(saved: Dictionary) -> String:
+	var scene := str(saved.get("opening_scene", ""))
+	return scene if saved.size() == 1 and scene in [Library.FIRST_SCENE, Library.EXTRA_SCENE] else ""
+
+
+static func opening_card(saved: Dictionary) -> Dictionary:
+	var scene := opening_scene_of(saved)
+	if scene.is_empty():
+		return {}
+	var labels: Array = preload("res://presentation/localized_paths.gd").OPENING_LABELS
+	return {"id": scene + ":opening", "text": "[%s][%s]" % [labels[0], labels[1]],
+		"speaker": "", "character": -1, "stage": Stage.new().state(), "language": "jp"}
 
 
 ## Whether describe() already has this one, and costs nothing.
@@ -485,6 +513,8 @@ static func is_described(save_language: String, saved: Dictionary) -> bool:
 static func describe(save_language: String, saved: Dictionary) -> Dictionary:
 	if saved.is_empty():
 		return {}
+	if not opening_scene_of(saved).is_empty():
+		return opening_card(saved)
 	var key := save_language + var_to_str(saved)
 	if Library.described.has(key):
 		return Library.described[key]

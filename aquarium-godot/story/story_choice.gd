@@ -2,6 +2,8 @@ extends Control
 ## The original's menu: one box per option over the picture, the one under the pointer pulsing. Sizes,
 ## places and the pulse were measured on its first two menus.
 
+signal entered
+
 const Assets := preload("res://presentation/game_assets.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const SCREEN := Vector2(1920, 1080)
@@ -24,8 +26,11 @@ var _atlas := Pages.new()
 var _font: Font
 var _texts: Array = []
 var _seen: Array = []
+var _minimum_width := 0.0
 var _hovered := -1
 var _clock := 0.0
+var _entrance_span := 0
+var _entrance_ticks := -1.0
 var _light := Node2D.new()
 var _words := Node2D.new()
 
@@ -50,10 +55,17 @@ func setup(root: String, font: Font) -> bool:
 
 
 ## `seen` marks the options the player has taken before, which are drawn grey.
-func ask(texts: Array, seen: Array) -> void:
+func ask(texts: Array, seen: Array, minimum_width := 0.0, entrance_speed := -1) -> void:
+	_entrance_span = 32 - clampi(entrance_speed, 0, 32)
+	_entrance_ticks = 0.0 if entrance_speed >= 0 and not texts.is_empty() else -1.0
+	_minimum_width = minimum_width
 	_texts = texts
 	_seen = seen
 	_hovered = -1
+	_redraw_options()
+
+
+func _redraw_options() -> void:
 	queue_redraw()
 	_light.queue_redraw()
 	_words.queue_redraw()
@@ -80,18 +92,41 @@ static func glow(seconds: float) -> Color:
 	return Color(PULSE_PEAK.r * strength, PULSE_PEAK.g * strength, 0.0)
 
 
+func is_entering() -> bool:
+	return _entrance_ticks >= 0.0
+
+
+## Native CSelectMenu item delay and linear appearance, in nominal 60 Hz ticks.
+static func _entrance_delay(index: int, span: int) -> int:
+	return maxi(1, floori(index * span / 8.0))
+
+
+func entrance_alpha(index: int) -> float:
+	if not is_entering():
+		return 1.0
+	return clampf((floorf(_entrance_ticks) - _entrance_delay(index, _entrance_span)) \
+		/ maxi(1, _entrance_span), 0.0, 1.0)
+
+
 func _process(delta: float) -> void:
+	if is_entering():
+		_entrance_ticks += delta * 60.0
+		if _entrance_ticks >= _entrance_delay(_texts.size() - 1, _entrance_span) + maxi(1, _entrance_span):
+			_entrance_ticks = -1.0
+			_clock = 0.0
+			entered.emit()
+		_redraw_options()
 	_clock = fmod(_clock + delta, PULSE_SECONDS)
 	if _hovered >= 0 and visible:
 		_light.queue_redraw()
 
 
 ## Where the boxes of these options go, in the original's 1920x1080 screen.
-static func layout(texts: Array) -> Array:
+static func layout(texts: Array, minimum_width := 0.0) -> Array:
 	var width := 0.0
 	for text: String in texts:
 		width = maxf(width, _width(text))
-	width += MARGINS
+	width = maxf(minimum_width, width + MARGINS)
 	var boxes: Array = []
 	var top := CENTRE.y - (PITCH * texts.size() - (PITCH - HEIGHT)) / 2.0
 	for index in texts.size():
@@ -101,7 +136,7 @@ static func layout(texts: Array) -> Array:
 
 ## The option under a point of the screen, or -1.
 func option_at(point: Vector2) -> int:
-	var boxes := layout(_texts)
+	var boxes := layout(_texts, _minimum_width)
 	for index in boxes.size():
 		if boxes[index].has_point(point):
 			return index
@@ -123,13 +158,14 @@ func _draw() -> void:
 	if _font == null:
 		return
 	draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
-	for box: Rect2 in layout(_texts):
-		_draw_box(self, box, Color.WHITE)
+	var boxes := layout(_texts, _minimum_width)
+	for index in boxes.size():
+		_draw_box(self, boxes[index], Color(Color.WHITE, entrance_alpha(index)))
 
 
 func _draw_light() -> void:
-	var boxes := layout(_texts)
-	if _hovered < 0 or _hovered >= boxes.size():
+	var boxes := layout(_texts, _minimum_width)
+	if is_entering() or _hovered < 0 or _hovered >= boxes.size():
 		return
 	_light.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
 	var added := glow(_clock)
@@ -139,16 +175,17 @@ func _draw_light() -> void:
 func _draw_words() -> void:
 	if _font == null:
 		return
-	var boxes := layout(_texts)
+	var boxes := layout(_texts, _minimum_width)
 	var stretch := Vector2(FULL_ADVANCE / TEXT_SIZE, 1.0)
 	_words.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN * stretch)
 	for index in boxes.size():
 		var box: Rect2 = boxes[index]
 		var x := box.position.x + TEXT_INSET
-		var ink := SEEN_INK if index < _seen.size() and _seen[index] else INK
+		var alpha := entrance_alpha(index)
+		var ink := Color(SEEN_INK if index < _seen.size() and _seen[index] else INK, alpha)
 		for character: String in _texts[index]:
 			var at := Vector2(x, box.position.y + BASELINE) / stretch
-			_words.draw_char_outline(_font, at, character, TEXT_SIZE, 6, Color.WHITE)
+			_words.draw_char_outline(_font, at, character, TEXT_SIZE, 6, Color(Color.WHITE, alpha))
 			_words.draw_char(_font, at, character, TEXT_SIZE, ink)
 			x += _advance_of(character)
 

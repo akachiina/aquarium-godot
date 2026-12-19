@@ -11,6 +11,7 @@ const Pages := preload("res://presentation/sprite_pages.gd")
 const Panels := preload("res://story/story_panels.gd")
 const AtlasButton := preload("res://presentation/atlas_button.gd")
 const SystemBar := preload("res://presentation/pc_system_bar.gd")
+const BarMotion := preload("res://presentation/bar_motion.gd")
 const PcHelp := preload("res://presentation/pc_help.gd")
 const Dialogue := preload("res://story/dialogue_view.gd")
 const Settings := preload("res://config/settings.gd")
@@ -54,10 +55,18 @@ var _bar := Control.new()
 var _buttons: Array[AtlasButton] = []
 var _scrollbar := Control.new()
 var _help := PcHelp.new()
+var _obscured := false
 
-# The original's backlog arrives in about a tenth of a second (recorded; the exact frames are not
-# decoded). How it leaves was not established, so it leaves at once, as before.
-const FADE_SECONDS := 0.1
+var _rows_clip := Control.new()
+var _rows_view := Control.new()
+var _transition: Tween
+var _closing := false
+var _body_ticks := 8
+var _text_ticks := 6
+var _background_alpha := 0.0
+var _text_alpha := 0.0
+var _scroll_offset := 45
+var _footer_offset := 37
 
 
 func setup(root: String, language: String, font: Font, dialogue: Dialogue, rows: Array, settings: Settings) -> bool:
@@ -83,11 +92,22 @@ func setup(root: String, language: String, font: Font, dialogue: Dialogue, rows:
 		button.mouse_filter = MOUSE_FILTER_IGNORE
 		_bar.add_child(button)
 		_buttons.append(button)
-	_help.setup(root, font)
+	_help.setup(root, font, settings)
 	return true
 
 
 func _init() -> void:
+	_rows_clip.mouse_filter = MOUSE_FILTER_IGNORE
+	_rows_clip.clip_contents = true
+	add_child(_rows_clip)
+	_rows_view.name = "HistoryRows"
+	_rows_view.mouse_filter = MOUSE_FILTER_IGNORE
+	_rows_view.draw.connect(_draw_entries)
+	_rows_clip.add_child(_rows_view)
+	visibility_changed.connect(func() -> void:
+		if not visible and _transition != null:
+			_transition.kill()
+			_transition = null)
 	_bar.name = "SystemBar"
 	_bar.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(_bar)
@@ -96,17 +116,74 @@ func _init() -> void:
 	_scrollbar.draw.connect(_draw_scrollbar)
 	add_child(_scrollbar)
 	add_child(_help)
+	resized.connect(_redraw)
 
 
 func open(lines: Array[Dictionary], last: int) -> void:
+	if lines.is_empty():
+		return
 	_layout(lines.slice(0, last + 1))
 	_offset = _scroll_limit()
 	_selected = last
 	_pointer_active = false
-	modulate.a = 0.0
+	var speed := roundi(clampf(float(_settings.value("menu_animation_speed", 50)), 0.0, 100.0) * 0.32)
+	_body_ticks = maxi(1, (32 - speed) / 2)
+	_text_ticks = maxi(1, (32 - speed) * 6 / 16)
+	_closing = false
 	show()
-	create_tween().bind_node(self).tween_property(self, "modulate:a", 1.0, FADE_SECONDS)
+	_start_transition()
+
+
+func is_ready_for_input() -> bool:
+	return visible and _transition == null and not _obscured
+
+
+func _close() -> void:
+	if not is_ready_for_input():
+		return
+	_closing = true
+	_help.hide()
+	_dragging = false
+	_start_transition()
+
+
+func _start_transition() -> void:
+	if _transition != null:
+		_transition.kill()
+	_set_transition_tick(0.0)
+	_transition = create_tween().bind_node(self)
+	_transition.tween_method(_set_transition_tick, 0.0, float(_body_ticks), _body_ticks / 60.0)
+	_transition.finished.connect(func() -> void:
+		_transition = null
+		if _closing:
+			hide(), CONNECT_ONE_SHOT)
+
+
+func _set_transition_tick(elapsed: float) -> void:
+	var body_tick := clampi(floori(elapsed), 0, _body_ticks)
+	if _closing:
+		body_tick = _body_ticks - body_tick
+	_background_alpha = SystemBar.opacity_at(elapsed, _body_ticks, not _closing)
+	_text_alpha = SystemBar.opacity_at(elapsed, _text_ticks, not _closing)
+	_scroll_offset = 45 - 45 * body_tick / _body_ticks
+	_footer_offset = SystemBar.entrance_offset(elapsed, _body_ticks) if not _closing else \
+		floori(SystemBar.HEIGHT * BarMotion.travel(floorf(elapsed), _body_ticks))
+	_layout_transition()
+	_redraw()
+
+
+func _layout_transition() -> void:
+	var factor := size / SCREEN
+	_rows_clip.size = Vector2(size.x, LIST_BOTTOM * factor.y)
+	_bar.position.y = _footer_offset * factor.y
+	_bar.modulate.a = _background_alpha
+	_scrollbar.position.x = _scroll_offset * factor.x
+	_scrollbar.modulate.a = _background_alpha
+
+
+func _redraw() -> void:
 	queue_redraw()
+	_rows_view.queue_redraw()
 
 
 ## Entries stacked from the top; each is as tall as its lines.
@@ -141,8 +218,10 @@ func _layout(rows: Array) -> void:
 
 
 func handle_event(event: InputEvent) -> void:
+	if not is_ready_for_input():
+		return
 	if event.is_action_pressed("ui_cancel"):
-		hide()
+		_close()
 	elif event.is_action_pressed("ui_up", true):
 		_pointer_active = false
 		_select(_selected - 1)
@@ -163,7 +242,7 @@ func handle_event(event: InputEvent) -> void:
 		var point: Vector2 = make_input_local(event).position * SCREEN / size
 		_pointer = point
 		_click(point, event.button_index if event is InputEventMouseButton else MOUSE_BUTTON_LEFT)
-	queue_redraw()
+	_redraw()
 
 
 func _select(index: int) -> void:
@@ -180,7 +259,7 @@ func _select(index: int) -> void:
 func _click(point: Vector2, button: int) -> void:
 	match button:
 		MOUSE_BUTTON_RIGHT:
-			hide()
+			_close()
 		MOUSE_BUTTON_WHEEL_UP:
 			_wheel(-1)
 		MOUSE_BUTTON_WHEEL_DOWN:
@@ -189,7 +268,7 @@ func _click(point: Vector2, button: int) -> void:
 			for index in 6:
 				if _button_rect(index).has_point(point):
 					if index == 5:
-						hide()
+						_close()
 					else:
 						system_requested.emit(index)
 					return
@@ -206,21 +285,13 @@ func _click(point: Vector2, button: int) -> void:
 				jump_requested.emit(index)
 
 
-## The wheel moves by one entry (the step in the original was not measured).
+## The PC backlog scrolls 40 px times CONFIG's Slow / Normal / Fast multiplier.
 func _wheel(direction: int) -> void:
-	var target := _offset
-	if direction < 0:
-		target = 0.0
-		for entry in _entries:
-			if entry.top < _offset - 0.5:
-				target = entry.top
-	else:
-		target = _scroll_limit()
-		for entry in _entries:
-			if entry.top > _offset + 0.5:
-				target = entry.top
-				break
-	_offset = clampf(target, 0.0, _scroll_limit())
+	var step := 80.0
+	match int(_settings.value("mouse_wheel_speed")):
+		472: step = 40.0
+		474: step = 160.0
+	_offset = clampf(_offset + direction * step, 0.0, _scroll_limit())
 
 
 func _scroll_pointer(y: float) -> void:
@@ -254,30 +325,43 @@ func _button_rect(index: int) -> Rect2:
 	return rect
 
 
+func set_obscured(obscured: bool) -> void:
+	_obscured = obscured
+	if obscured:
+		_help.hide()
+
+
 func _process(_delta: float) -> void:
 	if not visible:
 		return
 	var scale_factor := size / SCREEN
+	_layout_transition()
 	_bar.scale = scale_factor
 	_scrollbar.scale = scale_factor
 	_scrollbar.queue_redraw()
 	var description := ""
 	var bounds := Rect2()
+	var owner := -1
 	for index in 6:
 		var rect := _button_rect(index)
-		var hovered := _pointer_active and rect.has_point(_pointer)
+		var hovered := is_ready_for_input() and _pointer_active and rect.has_point(_pointer)
 		_buttons[index].set_external_focus(hovered)
-		if hovered and PcHelp.enabled(_settings):
+		if hovered and not _obscured and PcHelp.enabled(_settings):
 			description = _rows[FIRST_ROW + index][6]
+			owner = index
 			bounds = Rect2(rect.position * scale_factor, rect.size * scale_factor)
-	_help.present(description, bounds, size)
+	_help.present(description, bounds, size, owner)
 
 
 func _draw() -> void:
 	if _background == null:
 		return
 	draw_set_transform(Vector2.ZERO, 0, size / SCREEN)
-	draw_texture(_background, Vector2.ZERO)
+	draw_texture(_background, Vector2.ZERO, Color(Color.WHITE, _background_alpha))
+
+
+func _draw_entries() -> void:
+	_rows_view.draw_set_transform(Vector2.ZERO, 0, size / SCREEN)
 	var lit := _lit_entry()
 	var voice_lit := _voice_lit_entry()
 	for index in _entries.size():
@@ -286,10 +370,10 @@ func _draw() -> void:
 		if y >= LIST_BOTTOM or y + entry.height <= 0.0:
 			continue
 		var has_voice := not str(entry.voice).is_empty()
-		_atlas.draw_page(self, _atlas.first_page(SEP_TEXT), Vector2(TEXT_PANEL_X, y), 1.0)
+		_atlas.draw_page(_rows_view, _atlas.first_page(SEP_TEXT), Vector2(TEXT_PANEL_X, y), _background_alpha)
 		if has_voice:
-			_atlas.draw_page(self, _atlas.first_page(SEP_VOICE), Vector2(VOICE_PANEL_X, y), 1.0)
-			_atlas.draw_page(self, _atlas.first_page(VOICE_ICON), Vector2(VOICE_CENTER_X, y + entry.height / 2.0), 1.0)
+			_atlas.draw_page(_rows_view, _atlas.first_page(SEP_VOICE), Vector2(VOICE_PANEL_X, y), _background_alpha)
+			_atlas.draw_page(_rows_view, _atlas.first_page(VOICE_ICON), Vector2(VOICE_CENTER_X, y + entry.height / 2.0), _background_alpha)
 		if index == lit:
 			_box(BOX_TEXT, Rect2(TEXT_PANEL_X + 2, y + 3, 1298, entry.height - 3))
 		if index == voice_lit:
@@ -297,11 +381,8 @@ func _draw() -> void:
 		var baseline := y + FIRST_BASELINE
 		for line: Dictionary in entry.lines:
 			if not str(line.text).is_empty():
-				_dialogue.draw_cells(self, line.text, Vector2(line.x, baseline), line.ink, 1.0, size / SCREEN)
+				_dialogue.draw_cells(_rows_view, line.text, Vector2(line.x, baseline), line.ink, _text_alpha, size / SCREEN)
 			baseline += LINE_STEP
-	# the list ends above the bar: what scrolled below is covered by the picture again
-	draw_texture_rect_region(_background, Rect2(0, LIST_BOTTOM, SCREEN.x, SCREEN.y - LIST_BOTTOM),
-		Rect2(0, LIST_BOTTOM, SCREEN.x, SCREEN.y - LIST_BOTTOM))
 
 
 ## The scroll bar lies over the system bar (the BACK pill is cut by it in the recording).
@@ -316,7 +397,7 @@ func _draw_scrollbar() -> void:
 func _box(sequence: int, rect: Rect2) -> void:
 	var texture := _atlas.region_texture(_atlas.first_page(sequence))
 	if texture != null:
-		draw_texture_rect(texture, rect, false)
+		_rows_view.draw_texture_rect(texture, rect, false, Color(Color.WHITE, _background_alpha))
 
 
 ## The entry whose text is lit: the one under the pointer, or the keyboard's choice while the pointer rests.

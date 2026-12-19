@@ -50,11 +50,11 @@ func _check_slots() -> void:
 	var made := _snapshots(16)
 	var saves := Saves.new(directory)
 	var beat := func(slot: int) -> String: return saves.peek(slot).get("snapshot", {}).get("beat", "")
-	check(saves.newest_in(Saves.QUICK_FIRST, Saves.QUICK_COUNT) == 0, "No quicksave: nothing to quickload")
+	check(saves.peek(Saves.QUICK_FIRST).is_empty(), "No quicksave: nothing to quickload")
 	check(saves.quicksave(made[0]) and beat.call(145) == made[0].beat, "The first quicksave takes the first Quick slot")
 	check(saves.quicksave(made[1]) and beat.call(145) == made[1].beat and beat.call(146) == made[0].beat,
 		"The newest quicksave is first and the older one moves down")
-	check(saves.newest_in(Saves.QUICK_FIRST, Saves.QUICK_COUNT) == 145, "Quickload takes the newest quicksave")
+	check(saves.stored(Saves.QUICK_FIRST).snapshot == made[1], "Quick1 is the last position saved")
 	check(saves.peek(121).is_empty() and saves.peek(1).is_empty(), "A quicksave touches neither the Auto slots nor the manual ones")
 	for index in range(2, 14):
 		saves.quicksave(made[index])
@@ -62,6 +62,12 @@ func _check_slots() -> void:
 	check(saves.peek(157).is_empty(), "Nothing is written past the Quicksave tab")
 	# locked slots stay where they are
 	saves.toggle_lock(150)
+	check(not saves.stored(150).get("locked", false) and not saves.edit_comment(150, "changed")
+		and not saves.delete_slot(150), "Players cannot toggle, edit or delete a Quick slot")
+	# Legacy catalogues may contain a protected Quick slot; rotation must preserve it.
+	var legacy := saves.stored(150)
+	legacy["locked"] = true
+	saves._commit(150, legacy)
 	var locked: String = beat.call(150)
 	saves.quicksave(made[14])
 	check(beat.call(150) == locked and beat.call(145) == made[14].beat, "A locked Quick slot keeps its save")
@@ -69,6 +75,12 @@ func _check_slots() -> void:
 	check(saves.write(3, made[5]), "A manual slot is written")
 	check(saves.autosave_copy(3) and beat.call(121) == made[5].beat, "The save about to be overwritten is copied to the first Auto slot")
 	check(not saves.autosave_copy(4), "An empty slot has nothing to copy")
+	saves.toggle_lock(3)
+	var unchanged := FileAccess.get_file_as_bytes(directory.path_join("slots.dat"))
+	check(not saves.autosave_copy(3) and not saves.autosave_copy(145)
+		and FileAccess.get_file_as_bytes(directory.path_join("slots.dat")) == unchanged,
+		"A protected source cannot rotate the Auto bank for a disallowed overwrite")
+	saves.toggle_lock(3)
 	# Suspend
 	check(not saves.has_suspend() and saves.suspended().is_empty(), "Nothing is suspended at first")
 	check(saves.suspend(made[7]) and saves.has_suspend() and saves.suspended().get("beat", "") == made[7].beat,
@@ -292,6 +304,8 @@ func _check_app_flow() -> void:
 	await _settled(story)
 	_options(settings, {"option_207": 207})
 	var autos := _auto_beats(saves).size()
+	var load_feedback: Array[String] = []
+	story.save_feedback.connect(func(kind: String) -> void: load_feedback.append(kind))
 	app.call("_quick", false)
 	var limit := Time.get_ticks_msec() + 10000
 	while runner.lines.back().id != "aqu_01_02:0001" and Time.get_ticks_msec() < limit:
@@ -300,15 +314,50 @@ func _check_app_flow() -> void:
 	check(runner.lines.back().id == "aqu_01_02:0001", "Quickload returns to the newest quicksave (%s)" % runner.lines.back().id)
 	check(_auto_beats(saves).size() == autos + 1 and _auto_beats(saves)[0] == "aqu_01_02:0002",
 		"The place it left is autosaved before the load (%s)" % [_auto_beats(saves)])
+	check(not load_feedback.has("auto"), "Saving the previous position for LOAD must not start an Autosaved notice")
 	# Overwriting: with the row on, the save that is replaced goes to the first Auto slot
 	_options(settings, {"option_207": 208, "option_209": 209})
+	var local_before := Time.get_datetime_string_from_system()
 	app.call("_write_slot", 3, story)
+	check(saves.edit_comment(3, "Older / 以前"), "The manual save has an edited comment")
+	var before_overwrite: Dictionary = saves.stored(3)
+	var local: String = before_overwrite.get("saved_local", "")
+	check(local >= local_before and local <= Time.get_datetime_string_from_system(),
+		"The persisted card captures the civil time on this device")
 	autos = _auto_beats(saves).size()
 	story.call("_advance")
 	await _settled(story)
 	app.call("_write_slot", 3, story)
 	check(_auto_beats(saves).size() == autos + 1 and _auto_beats(saves)[0] == "aqu_01_02:0001",
 		"Overwriting a save copies the old one to the first Auto slot (%s)" % [_auto_beats(saves)])
+	var reopened := Saves.new("user://flow-app-%d" % OS.get_process_id())
+	check(reopened.stored(Saves.AUTO_FIRST) == before_overwrite,
+		"The overwrite backup preserves the old timestamp, comment and snapshot after reopening")
+	check(reopened.stored(3).snapshot.beat == "aqu_01_02:0002", "The manual slot contains the replacement")
+	var locked_directory := "user://flow-backup-locked-%d" % OS.get_process_id()
+	var archived := Saves.new(locked_directory)
+	check(archived.write(3, before_overwrite.snapshot), "Old manual position seeded into legacy catalogue")
+	var pinned: Dictionary[int, Dictionary] = archived._slots.duplicate()
+	for auto_slot in range(Saves.AUTO_FIRST, Saves.AUTO_FIRST + Saves.AUTO_COUNT):
+		pinned[auto_slot] = {"locked": true}
+	check(archived._persist(pinned), "All legacy Auto destinations are pinned")
+	var bytes := FileAccess.get_file_as_bytes(locked_directory.path_join("slots.dat"))
+	app._saves = archived
+	app.call("_write_slot", 3, story)
+	check(FileAccess.get_file_as_bytes(locked_directory.path_join("slots.dat")) == bytes
+		and app._notice()._failed and not app._notice().message.is_empty(),
+		"A refused backup leaves the manual save intact and reports failure")
+	app._saves = saves
+	# Quickload names Quick1, not the youngest file still in its bank.
+	var sparse: Dictionary[int, Dictionary] = saves._slots.duplicate()
+	sparse.erase(Saves.QUICK_FIRST)
+	check(saves._persist(sparse) and saves.peek(Saves.QUICK_FIRST + 1).has("snapshot"),
+		"An older or incomplete bank may contain Quick2 without Quick1")
+	app.call("_quick", false)
+	check(not app.has_node("LoadTransition"), "An empty Quick1 cannot load a different slot")
+	if app.has_node("LoadTransition"):
+		while app.has_node("LoadTransition"):
+			await process_frame
 	_options(settings, {"option_209": 210})
 	autos = _auto_beats(saves).size()
 	app.call("_write_slot", 3, story)

@@ -89,7 +89,19 @@ func _initialize() -> void:
 
 	# Flash: a white cover that rises over its duration, falls back, and a skip lands on the end.
 	cue = Commands.cue(0xE9, [20, 100, 0])
-	_check(cue == {"c": "flash", "to": 100, "frames": 12, "wait": false}, "0xE9 is a flash: %s" % [cue])
+	_check(cue == {"c": "filter_flash", "to": 100, "frames": 12, "wait": false}, "0xE9 is a filter flash: %s" % [cue])
+	for speed: int in [0, 16, 32]:
+		var filter := Stage.new()
+		filter.effect_speed = speed
+		filter.play([cue])
+		filter.advance(6.0)
+		_check(is_equal_approx(filter.flash, 0.5), "A filter flash keeps its scripted time at screen speed %d" % speed)
+		var fade_out := Stage.new()
+		fade_out.effect_speed = speed
+		fade_out.play([Commands.cue(0xB1, [20, 0])])
+		fade_out.advance(6.0)
+		var expected := 1.0 if speed == 32 else 8.0 / (32 - speed)
+		_check(is_equal_approx(fade_out.flash, expected), "A white fade still follows screen speed %d" % speed)
 	s = Stage.new()
 	s.play([cue, {"c": "wait", "frames": 12}, Commands.cue(0xE9, [20, 0, 0])])
 	_check(s.picture().get("flash", 0.0) == 0.0, "no flash at the start")
@@ -106,6 +118,8 @@ func _initialize() -> void:
 	var s2 := Stage.new()
 	s2.restore(s.state())
 	_check(s2.picture().get("flash", 0.0) == 1.0, "a save keeps it")
+
+	_check_flash_in(Commands)
 
 	# MirrorObject: a layer flag, set at once.
 	cue = Commands.cue(0x1A1, [501, 1, 0])
@@ -126,21 +140,21 @@ func _initialize() -> void:
 	s3.restore(s.state())
 	_check(s3.picture().layers[12].get("screen", false), "and a save does")
 
-	# RuleFlashIn/Out and the Mosaic flashes are covers through white; BGMFadePlay starts a track.
+	# RuleFlashIn/Out and MosaicFlashIn reveal or cover through white; BGMFadePlay starts a track.
 	_check(Commands.cue(0xDB, [50, 2 | 65536, 0]) == {"c": "wipe", "rule": 3, "frames": 30, "wait": true, "close": true,
 		"flip_x": true, "white": true}, "RuleFlashOut closes through white")
 	_check(Commands.cue(0xDA, [50, 2, 0]).get("white", false) and not Commands.cue(0xDA, [50, 2, 0]).has("invert"),
 		"RuleFlashIn reveals from white")
 	_check(Commands.cue(0xDC, [50, 4 | 65536, 0]) == {"c": "crossfade", "mask": 5, "frames": 30, "wait": true, "flip_x": true}
 		and Commands.cue(0xDC, [50, 4 | 524288, 0]) == null, "RuleCrossFade comes in through its rule")
-	_check(Commands.cue(0xC5, [100, 0]) == {"c": "fade", "to": 0, "frames": 60, "wait": true, "white": true}, "MosaicFlashIn")
-	_check(Commands.cue(0x20C, [3, 100, 100, 0, 0, 100, 0]) == {"c": "music", "track": 3}, "BGMFadePlay")
+	_check(Commands.cue(0x20C, [3, 100, 100, 0, 0, 100, 0]) ==
+		{"c": "music", "track": 3, "frames": 60, "volume": 100, "from": 0}, "BGMFadePlay keeps its incoming level and duration")
 	var white := Stage.new()
 	white.play([Commands.cue(0xDB, [50, 2 | 65536, 0])])
 	_check(white.flash == 1.0 and white.fade == 0.0, "a white cover leaves the white flash up")
-	var s4 := Stage.new()
-	s4.play([Commands.cue(0xC5, [100, 0])])
-	_check(s4.flash > 0.0 or s4.picture().has("flash"), "a mosaic flash-in starts from white")
+	_check_mosaic(Commands)
+
+	_check_screen_shake(Commands)
 
 	# WaitShakeObject with 0 holds the timeline until the object's shake is over; skipping ends it.
 	var shaking := Stage.new()
@@ -152,3 +166,123 @@ func _initialize() -> void:
 
 	print("story_symbols: ", "OK" if _failed == 0 else "%d FAILED" % _failed)
 	quit(1 if _failed > 0 else 0)
+
+
+func _check_mosaic(commands: GDScript) -> void:
+	var reveal: Dictionary = commands.cue(0xC5, [100, 0])
+	_check(reveal == {"c": "mosaic_reveal", "frames": 60, "wait": true}, "MosaicFlashIn keeps its own cue")
+	_check(commands.cue(0xC6, [100, 0]) == {"c": "flash", "frames": 60, "to": 100, "wait": true},
+		"MosaicFlashOut remains out of scope")
+	var stage := Stage.new()
+	stage.play([commands.cue(0xB1, [0, 0])])
+	stage.play([reveal, {"c": "window", "open": true}])
+	_check(stage.get("mosaic_level") == 256 and stage.flash == 0.0 and stage.fade == 0.0,
+		"The mosaic starts from white without baking a white cover into the sample")
+	stage.advance(0.5)
+	_check(stage.get("mosaic_level") == 256, "Mosaic level is sampled on whole original ticks")
+	var elapsed := 0.5
+	for sample: Vector2i in [Vector2i(15, 192), Vector2i(30, 128), Vector2i(45, 64), Vector2i(59, 5), Vector2i(60, 0)]:
+		stage.advance(sample.x - elapsed)
+		elapsed = sample.x
+		_check(stage.get("mosaic_level") == sample.y and stage.window == (sample.x == 60),
+			"Mosaic clock and wait at tick %d" % sample.x)
+
+	for speed: int in [0, 32]:
+		stage = Stage.new()
+		stage.effect_speed = speed
+		stage.play([reveal])
+		_check((stage.get("mosaic_level") == (256 if speed == 0 else 0)) and stage.busy() == (speed == 0),
+			"Mosaic respects CONFIG effect speed %d" % speed)
+		if speed == 0:
+			stage.advance(60)
+			_check(stage.get("mosaic_level") == 128 and stage.busy(), "The lowest speed takes twice as long")
+			stage.click()
+			_check(stage.get("mosaic_level") == 128 and stage.busy(), "A regular click does not bypass the cue's wait")
+			stage.complete()
+			_check(stage.get("mosaic_level") == 0 and not stage.busy(), "Skipping removes the mosaic and its wait")
+	stage = Stage.new()
+	stage.play([commands.cue(0xC5, [100, 1]), commands.cue(0xA3, []), {"c": "window", "open": true}])
+	_check(stage.busy() and not stage.window, "WaitVisual includes a nonblocking mosaic")
+	stage.advance(60)
+	_check(stage.window and stage.get("mosaic_level") == 0, "WaitVisual resumes after the mosaic without residue")
+	stage.play([reveal])
+	stage.restore(stage.state())
+	_check(stage.get("mosaic_level") == 0 and not stage.busy(), "A restored stage does not keep a passing mosaic")
+
+
+func _check_flash_in(commands: GDScript) -> void:
+	# aqu_01_01:0032 crosses to white before setting the new background and calling FlashIn.
+	var stage := Stage.new()
+	stage.play([commands.cue(0xD9, [100, 0, 0])])
+	stage.finish_blocking()
+	stage.play([commands.cue(0x98, [805, 0, 100, 100, 100]), commands.cue(0xB4, [200, 0])])
+	stage.finish_blocking()
+	stage.play([commands.cue(0x98, [714, 0, 100, 100, 100]), commands.cue(0xB0, [100, 0])])
+	_check(stage.flash == 1.0 and stage.fade == 0.0 and stage.busy(), "FlashIn reveals from white even without FlashOut")
+	stage.advance(30.0)
+	_check(is_equal_approx(stage.flash, 0.5) and stage.fade == 0.0 and stage.busy(),
+		"FlashIn is still white halfway through the scene's 60 ticks")
+	stage.advance(30.0)
+	_check(stage.flash == 0.0 and stage.fade == 0.0 and not stage.busy(), "FlashIn ends on the original colors")
+
+	# Control: ordinary FadeIn still starts black, with no prior cover.
+	stage.play([commands.cue(0xAE, [100, 0])])
+	_check(stage.flash == 0.0 and stage.fade == 1.0 and stage.busy(), "FadeIn still starts black")
+	stage.complete()
+	_check(stage.flash == 0.0 and stage.fade == 0.0 and not stage.busy(), "Skipping FadeIn clears the cover")
+
+	# append and the other scenes that already put up a preceding FlashOut still reveal in white.
+	stage.play([commands.cue(0xB1, [30, 0])])
+	stage.finish_blocking()
+	_check(stage.flash == 1.0 and stage.fade == 0.0, "FlashOut still leaves a white cover")
+	stage.play([commands.cue(0xB0, [30, 0])])
+	stage.advance(9.0)
+	_check(is_equal_approx(stage.flash, 0.5) and stage.fade == 0.0, "FlashIn after FlashOut still removes the white cover")
+	stage.complete()
+	_check(stage.flash == 0.0 and stage.fade == 0.0 and not stage.busy(), "Skipping FlashIn clears the cover")
+
+func _check_screen_shake(commands: GDScript) -> void:
+	# Real aqu_01_01:0214: 30 ticks, both draw scopes and a new random angle per tick.
+	var cue: Dictionary = commands.cue(0xF0, [50, 1, 8, 1, 0])
+	var abrupt := Stage.new()
+	var split := Stage.new()
+	# The port's own RNG seed is only injected in tests, never written to saves.
+	for stage: Stage in [abrupt, split]:
+		var rng: RandomNumberGenerator = stage.get("_screen_shake_random")
+		if rng != null:
+			rng.seed = 7620
+		stage.play([cue])
+	var angles := {}
+	var off_diagonal := false
+	var peak_first := 0.0
+	var peak_last := 0.0
+	for tick: int in range(30):
+		var at: Vector2 = split.picture().offsets.get(Stage.SCREEN_TARGET, Vector2.ZERO)
+		var amp := 8 - int(8.0 * float(tick + 1) / 30.0)
+		_check(at == Vector2(Vector2i(at)) and at.length() < float(amp) + 0.01,
+			"The random screen shake stays inside its decaying integer radius: tick %d, %s" % [tick, at])
+		if at != Vector2.ZERO:
+			angles[at.sign()] = true
+		if not is_equal_approx(at.x, at.y):
+			off_diagonal = true
+		if tick < 8:
+			peak_first = maxf(at.length(), peak_first)
+		if tick >= 22:
+			peak_last = maxf(at.length(), peak_last)
+		if tick == 1:
+			var first: Vector2 = abrupt.picture().offsets.get(Stage.SCREEN_TARGET, Vector2.ZERO)
+			_check(at == first, "The first direction is used for both starting updates at period 1")
+		if tick == 8:
+			abrupt.advance(8.0)
+			_check(abrupt.picture().offsets.get(Stage.SCREEN_TARGET, Vector2.ZERO) == at,
+				"The same elapsed time gives the same offset regardless of advance chunking or picture reads")
+		split.advance(0.75)
+		split.picture()
+		split.advance(0.25)
+	_check(off_diagonal and angles.size() >= 4 and peak_first > peak_last,
+		"Screen shake visits different directions, not just one diagonal, with decreasing reach")
+	_check(not split.picture().offsets.has(Stage.SCREEN_TARGET) and not split.animating(),
+		"Screen shake leaves no offset when the native envelope ends")
+	split.play([cue])
+	split.complete()
+	_check(not split.picture().offsets.has(Stage.SCREEN_TARGET), "Skipping clears screen shake")

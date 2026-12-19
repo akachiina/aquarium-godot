@@ -2,7 +2,8 @@ extends RefCounted
 ## The installer's own pictures, sounds and fonts, read from installation/original_art/ (list and origins
 ## in its ORIGINS.md) and installation/fonts/. Nothing here needs the game: the installer runs before it
 ## exists. Files are read as bytes, not through the editor's import, so a fresh clone and a script run behave
-## the same. Everything is cached until release(), which the installer calls when it leaves.
+## the same. Keep the files marked "Keep File" in the importer so exports also contain those bytes.
+## Everything is cached until release(), which the installer calls when it leaves.
 
 const DIR := "res://installation/original_art/"
 const FONTS := "res://installation/fonts/"

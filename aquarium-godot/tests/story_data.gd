@@ -19,10 +19,9 @@ const GOLDEN := {
 	"jp": "cd3b216d3635e63b90b3638ddcc97a8d73f4c6c156f7a3f3ca728540c4a45e38",
 }
 
-# State after each of the 234 lines, one JSON object per line, as the hand-mapped importer left it.
-# Both languages gave the same. Recorded before functions were evaluated instead of mapped; since then
-# one change, checked line by line: after line 75 the faded "!" stays until the click that removes it.
-const STATES := "1bac2150fd6fd93da449ff67986800fedd08dbe05a40a5adb514c5f7cd171dff"
+# One settled state per line, identical across both scripts. Keep the authored SE loop
+# levels and the Q8.8 ScaleSwingObject multipliers in this fingerprint.
+const STATES := "3042a22ea76a199bb21c5d68c2f301e5477a47e3e2200313c25af11a9e491048"
 
 var _failures := 0
 var _completed := 0
@@ -225,12 +224,16 @@ func _check_icons(beats: Array, states: Array) -> void:
 	stage.play(beats[43].cues)
 	stage.finish_blocking()
 	check(stage.picture().layers[13].alpha < 0.1 and stage.pulsing(), "The anger mark fades in and keeps pulsing")
-	var sizes: Array = []
+	# ScaleSwingObject (0x188) samples a sine, with Q8.8 endpoint multipliers.
+	var sizes: Array[int] = []
 	for frame in 121:
+		sizes.append(roundi(stage.picture().layers[13].scale_x * 256.0))
 		stage.advance(1.0)
-		sizes.append(stage.picture().layers[13].scale_x)
-	check(is_equal_approx(sizes.min(), 0.95) and is_equal_approx(sizes.max(), 1.2) and is_equal_approx(sizes[59], 0.95)
-		and is_equal_approx(sizes[29], 1.2), "Pulse of one second between 95%% and 120%%: %s" % [[sizes.min(), sizes.max(), sizes[29], sizes[59]]])
+	var samples := [sizes[0], sizes[1], sizes[12], sizes[15], sizes[30], sizes[45], sizes[60]]
+	check(samples == [275, 272, 245, 243, 275, 307, 275],
+		"Anger pulse follows the native scale and phase: %s" % [samples])
+	check(sizes.min() == 243 and sizes.max() == 307
+		and sizes.slice(0, 61) == sizes.slice(60, 121), "Anger pulse repeats every 60 ticks")
 	stage.restore(states[74])
 	stage.play(beats[75].cues)
 	stage.finish_blocking()
@@ -268,7 +271,7 @@ func _check_timeline(beats: Array, states: Array) -> void:
 	var clicked := Stage.new()
 	var ticked := Stage.new()
 	var heard: Array = []
-	ticked.sound_requested.connect(func(name: String) -> void: heard.append(name))
+	ticked.sound_requested.connect(func(name: String, _volume: int) -> void: heard.append(name))
 	for index in beats.size():
 		clicked.play(beats[index].cues)
 		clicked.finish_blocking()
@@ -346,6 +349,22 @@ func _check_control_flow_is_rejected() -> void:
 
 ## Every scene is converted before play, so that reaching one never converts it.
 func _check_prepared() -> void:
+	var scenes := Importer.scenes(ROOT)
+	check("__global" not in scenes and "aqu_01_01" in scenes, "The global variable table is not a story scene")
+	if FileAccess.file_exists(ROOT.path_join("script/__global.bin")):
+		check(not Importer.build_scene(ROOT, "jp", "__global").ok, "The scene reader still rejects non-script data")
+	var fixture := "user://story-test-discovery-%d" % OS.get_process_id()
+	var directory := fixture.path_join("script")
+	DirAccess.make_dir_recursive_absolute(directory)
+	var malformed := directory.path_join("broken_example.bin")
+	var file := FileAccess.open(malformed, FileAccess.WRITE)
+	file.store_string("not a scene")
+	file.close()
+	check("broken_example" in Importer.scenes(fixture) and not Importer.build_scene(fixture, "jp", "broken_example").ok,
+		"An unfamiliar malformed scene is still discovered and reported, not silently skipped")
+	DirAccess.remove_absolute(malformed)
+	DirAccess.remove_absolute(directory)
+	DirAccess.remove_absolute(fixture)
 	var steps: Array = []
 	var first: Dictionary = Importer.ensure_all(ROOT, func(done: int, total: int) -> void: steps.append([done, total]))
 	check(first.ok and not steps.is_empty() and steps.back()[0] == steps.back()[1] and steps.back()[1] > 80,

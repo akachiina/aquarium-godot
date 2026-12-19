@@ -15,6 +15,7 @@ var _skip: AtlasButton
 var _previous_focus: Control
 var _fade: Tween
 var _fade_ticks: int
+var _opening := false
 var _answering := false
 var _pointer_position := Vector2.INF
 
@@ -70,15 +71,23 @@ func _make_choice(button_name: String, row: Array) -> AtlasButton:
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_pointer_position = event.position
+	elif (_opening or _answering) and is_visible_in_tree():
+		get_viewport().set_input_as_handled()
+
+
+func is_ready_for_input() -> bool:
+	return is_visible_in_tree() and not _opening and not _answering
 
 
 func _toggle_skip() -> void:
+	if not is_ready_for_input():
+		return
 	_skip.active = not _skip.active
 	feedback.emit("select")
 
 
 func _hover(button: Control) -> void:
-	if not button.has_focus():
+	if is_ready_for_input() and not button.has_focus():
 		button.grab_focus()
 		feedback.emit("cursor")
 
@@ -91,6 +100,7 @@ func ask(sequence: int, speed: float) -> void:
 	# CCheckWindow accumulates n, n-1, …, 1 over n ticks, where n is half the
 	# remaining menu-speed steps. Its artwork stays in place during both fades.
 	_fade_ticks = maxi(1, floori((32 - roundi(speed * 32.0 / 100.0)) / 2.0))
+	_opening = true
 	_answering = false
 	_skip.active = false
 	_previous_focus = get_viewport().gui_get_focus_owner()
@@ -109,10 +119,11 @@ func ask(sequence: int, speed: float) -> void:
 			break
 	initial_focus.grab_focus()
 	_fade_to(1.0)
+	_fade.finished.connect(func(): _opening = false, CONNECT_ONE_SHOT)
 
 
 func answer(yes: bool) -> void:
-	if _answering or not visible:
+	if not is_ready_for_input():
 		return
 	_answering = true
 	feedback.emit("select" if yes else "cancel")

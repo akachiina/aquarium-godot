@@ -8,6 +8,9 @@ var _texture: Texture2D
 var _voice: AudioStreamOggVorbis
 var _timeline: Tween
 var _leaving := false
+var _finished := false
+## title.bin bank 1 is a different transition from the publisher timeout.
+var skipped := false
 
 
 func setup(assets: RefCounted, voices_enabled: bool = true) -> void:
@@ -31,19 +34,49 @@ func _ready() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _leaving:
+	if _finished:
 		return
-	if event.is_action_pressed("ui_accept") or event.is_action_pressed("ui_cancel") \
-			or (event is InputEventMouseButton and event.pressed \
-			and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]):
+	var pointer: bool = (event is InputEventScreenTouch and event.pressed) \
+		or (event is InputEventMouseButton and event.pressed \
+		and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT])
+	if pointer:
+		get_viewport().set_input_as_handled()
+		_skip()
+	elif not _leaving and (event.is_action_pressed("ui_accept") or event.is_action_pressed("ui_cancel")):
+		# Retain the port's keyboard/controller dismissal without taking the native mouse branch.
 		get_viewport().set_input_as_handled()
 		_leave()
 
 
-func _leave() -> void:
+func voice_handoff() -> Dictionary:
+	var player: AudioStreamPlayer = %PublisherVoice
+	return {"stream": player.stream, "position": player.get_playback_position()} if player.playing else {}
+
+
+func _skip() -> void:
+	if _finished:
+		return
+	skipped = true
 	_leaving = true
-	if _timeline.is_running():
+	if _timeline != null and _timeline.is_running():
 		_timeline.kill()
-	var fade := create_tween()
-	fade.tween_property(_publisher, "modulate:a", 0.0, 1.0)
-	fade.finished.connect(func() -> void: finished.emit())
+	# Bank 1 discards the publisher layers, then starts its independent title flash.
+	_finish()
+
+
+func _leave() -> void:
+	if _leaving or _finished:
+		return
+	_leaving = true
+	if _timeline != null and _timeline.is_running():
+		_timeline.kill()
+	_timeline = create_tween()
+	_timeline.tween_property(_publisher, "modulate:a", 0.0, 1.0)
+	_timeline.finished.connect(_finish)
+
+
+func _finish() -> void:
+	if _finished:
+		return
+	_finished = true
+	finished.emit()

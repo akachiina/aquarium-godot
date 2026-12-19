@@ -45,6 +45,10 @@ func setup(atlas: Pages, origin: Vector2, width: int) -> void:
 	drag_ended.connect(func(_changed: bool): _dragging = false)
 
 
+func is_dragging() -> bool:
+	return _dragging
+
+
 func _set_hovered(hovered: bool) -> void:
 	_hovered = hovered
 

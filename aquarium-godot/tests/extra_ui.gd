@@ -5,6 +5,7 @@ extends SceneTree
 
 const Driver := preload("res://tests/ui_driver.gd")
 const Extra := preload("res://extra/extra_screen.gd")
+const Progress := preload("res://story/story_progress.gd")
 
 var _failures := 0
 var _ui: Driver
@@ -33,11 +34,15 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var app: Control = (load("res://app/main.tscn") as PackedScene).instantiate()
+	var progress := Progress.new()
+	for flag: int in [86, 87, 88]: # Three variants of the first CG group; the rest stay locked.
+		progress.apply({"kind": "cg", "index": flag, "value": 1})
+	app.set("_progress", progress)
 	root.add_child(app)
 	await _ui.frames(240)
 	app.get("_settings").set_value("ui_language", "en")
 	app._extra()
-	await _ui.frames(10)
+	await _ui.seconds(0.75)
 	var screen = app._screen
 	check(screen is Extra, "The BONUS screen is up")
 	if not screen is Extra:
@@ -80,7 +85,7 @@ func _run() -> void:
 	# the tiles step through the group's CGs
 	var varied := -1
 	for group in 12:
-		if screen.tile_variants(group) >= 2:
+		if screen.tile_variants(group) >= 3:
 			varied = group
 			break
 	check(varied >= 0, "The profile has a group with several CGs")
@@ -105,6 +110,6 @@ func _run() -> void:
 	check(screen.player().mode != mode, "The mode button cycles the mode")
 	# the way out
 	await _ui.press(Vector2(900, 500), MOUSE_BUTTON_RIGHT)
-	await _ui.frames(10)
+	await _ui.seconds(0.4) # the native 20 cs black exit precedes the title
 	check(not app._screen is Extra, "A right click leaves BONUS")
 	_finished = true

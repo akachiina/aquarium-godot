@@ -6,6 +6,8 @@ const SAVES := "user://test-lookahead-saves"
 
 var _failures := 0
 var _completed := 0
+var _language := "en" if "--en" in OS.get_cmdline_user_args() else "jp"
+var _timings := "--phase-times" in OS.get_cmdline_user_args()
 var Library: GDScript
 var Visuals: GDScript
 var Runner: GDScript
@@ -13,16 +15,29 @@ var Runner: GDScript
 
 func _initialize() -> void:
 	await process_frame
+	if DisplayServer.get_name() == "headless" or not FileAccess.file_exists("user://game/manifest.json"):
+		printerr("Story lookahead requires a renderer and an installed game in a disposable profile.")
+		quit(2)
+		return
 	Library = load("res://story/story_library.gd")
 	Visuals = load("res://story/story_visuals.gd")
 	Runner = load("res://story/story_runner.gd")
+	_phase("upcoming")
 	await _check_upcoming()
+	_phase("screen")
 	await _check_screen()
+	_phase("small caches")
 	await _check_small_caches()
+	_phase("finished %d/3; failures %d" % [_completed, _failures])
 	check(_completed == 3, "A check stopped before its end (%d of 3 finished)" % _completed)
 	if _failures == 0:
 		print("Story lookahead checks passed")
 	quit(1 if _failures else 0)
+
+
+func _phase(label: String) -> void:
+	if _timings:
+		print("Lookahead [%s, %s] %.3f s: %s" % [_language, root.size, Time.get_ticks_msec() / 1000.0, label])
 
 
 func check(condition: bool, message: String) -> void:
@@ -36,12 +51,14 @@ func _ids(entries: Array) -> Array:
 
 
 func _check_upcoming() -> void:
-	var runner: RefCounted = Runner.new("jp")
+	var runner: RefCounted = Runner.new(_language)
 	runner.start()
 	var before: Dictionary = runner.snapshot(true)
 	var ahead: Array = runner.upcoming(3)
 	check(ahead.size() == 3 and ahead.map(func(entry: Dictionary) -> int: return entry.distance) == [1, 2, 3],
 		"Three lines ahead: %s" % [_ids(ahead)])
+	if ahead.is_empty():
+		return
 	check(ahead[0].node.id == runner.peek().line.id, "The first is what an advance brings")
 	check(not ahead[0].pictures.is_empty(), "With the pictures on the way to it")
 	check(runner.snapshot(true) == before, "Looking moves nothing")
@@ -56,7 +73,7 @@ func _check_upcoming() -> void:
 	check(met == _ids(ahead), "A walk meets the same lines: %s" % [met])
 	# Into the next scene, which is read on a worker.
 	Library.invalidate_cache()
-	runner = Runner.new("jp")
+	runner = Runner.new(_language)
 	runner.start()
 	var crossed := false
 	var asked := false
@@ -67,7 +84,7 @@ func _check_upcoming() -> void:
 		if ahead.size() < 8 and not asked:
 			asked = true
 			var until := Time.get_ticks_msec() + 10000
-			while not Library.loaded("jp", "aqu_01_02") and Time.get_ticks_msec() < until:
+			while not Library.loaded(_language, "aqu_01_02") and Time.get_ticks_msec() < until:
 				await process_frame
 			ahead = runner.upcoming(8)
 		crossed = crossed or _ids(ahead).any(func(id: String) -> bool: return id.begins_with("aqu_01_02:"))
@@ -129,11 +146,22 @@ func _step(story: Control) -> void:
 ## Menus leave with a short fade, as the original's do, and never get stuck or answer twice.
 func _check_leaving(app: Control) -> void:
 	var menu: Control = app._save_menu
+	await _until(func() -> bool: return menu._background_entry == 1.0)
+	check(menu._background_entry == 1.0, "LOAD is opaque before measuring its exit")
+	var previous_speed: Variant = app._settings.value("menu_animation_speed", 50)
+	app._settings.set_value("menu_animation_speed", 50) # sample an actual interior native tick
 	menu._close()
-	await process_frame
-	check(app._save_menu == menu and menu.visible and menu.modulate.a < 1.0, "LOAD fades before it goes")
+	var fade: Tween = menu._fade
+	fade.pause()
+	fade.custom_step(4.0 / 60.0)
+	check(app._save_menu == menu and menu.visible and menu._back_age >= 4.0
+		and menu._wallpaper_opacity() > 0.0 and menu._wallpaper_opacity() < 1.0,
+		"LOAD's wallpaper fades before the menu goes")
 	menu._close() # a second click while it goes
+	check(menu._fade == fade and fade.is_valid(), "A second close leaves the fade running")
+	fade.play()
 	await _until(func() -> bool: return app._save_menu == null)
+	app._settings.set_value("menu_animation_speed", previous_speed)
 	check(app._save_menu == null and not menu.is_inside_tree() and app._screen.is_processing_input(),
 		"And the title has the input back")
 	for round in 3:
@@ -169,9 +197,9 @@ func _check_leaving(app: Control) -> void:
 	story._open_backlog()
 	await process_frame
 	var backlog: Control = story.get_node("Backlog")
-	check(backlog.visible and backlog.modulate.a < 1.0, "The backlog fades in")
-	await _until(func() -> bool: return backlog.modulate.a == 1.0)
-	check(backlog.modulate.a == 1.0, "Until whole")
+	check(backlog.visible and backlog._background_alpha < 1.0, "The backlog fades in")
+	await _until(func() -> bool: return backlog._background_alpha == 1.0)
+	check(backlog._background_alpha == 1.0, "Until whole")
 	app._title()
 	for index in 10:
 		await process_frame
@@ -241,6 +269,7 @@ func _check_small_caches() -> void:
 	var story: Control = app._screen
 	await _wait(story)
 	for size: int in [0, 64]:
+		_phase("cache %d MB" % size)
 		app._settings.set_value("image_cache_mb", size)
 		check(Visuals.cache().budget == size * Limits.MB, "%d MB is applied while the game runs" % size)
 		var incomplete := 0
@@ -273,7 +302,7 @@ func _check_screen() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVES).path_join("slots.dat"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVES).path_join("cards.dat"))
 	var settings: RefCounted = load("res://config/settings.gd").new()
-	settings.set_value("ui_language", "jp")
+	settings.set_value("ui_language", _language)
 	var app: Control = load("res://app/main.tscn").instantiate()
 	app._saves = load("res://story/story_saves.gd").new(SAVES)
 	root.add_child(app)
@@ -302,6 +331,8 @@ func _check_screen() -> void:
 	var skip_setting: Variant = story._settings.value("skip_speed")
 	story._settings.set_value("skip_speed", 37)
 	for index in 420:
+		if index % 100 == 0:
+			_phase("story step %d/420" % index)
 		if index == 100 or index == 200:
 			story._set_speed_mode("skip_speed" if index == 100 else "auto_speed")
 		var misses: int = cache.misses
@@ -366,7 +397,7 @@ func _check_screen() -> void:
 	Visuals.release()
 	var stages: Array = []
 	for index in range(2, slot):
-		stages.append(Runner.describe("jp", app._saves.peek(index).snapshot).stage)
+		stages.append(Runner.describe(_language, app._saves.peek(index).snapshot).stage)
 	Library.described.clear() # as on a first visit: nothing asked by the test above
 	var catalogue := ProjectSettings.globalize_path(SAVES).path_join("slots.dat")
 	var before := FileAccess.get_file_as_bytes(catalogue)
@@ -381,7 +412,7 @@ func _check_screen() -> void:
 	var last := Time.get_ticks_usec()
 	var working := Time.get_ticks_msec() + 15000
 	var known := func() -> bool: return range(2, slot).all(func(index: int) -> bool:
-		return not app._saves.cards.get_card(app._saves.stored(index).snapshot, "jp").is_empty())
+		return not app._saves.cards.get_card(app._saves.stored(index).snapshot, _language).is_empty())
 	while not known.call() and Time.get_ticks_msec() < working:
 		await process_frame
 		var now := Time.get_ticks_usec()
@@ -398,11 +429,11 @@ func _check_screen() -> void:
 	var visuals: RefCounted = Visuals.new()
 	visuals.setup("user://game")
 	var until := Time.get_ticks_msec() + 15000
-	while not stages.all(visuals.ready) and Time.get_ticks_msec() < until:
+	while not stages.all(visuals.thumbnail_ready) and Time.get_ticks_msec() < until:
 		await process_frame
 	await process_frame
-	check(stages.all(visuals.ready), "The thumbnails' pictures arrive")
-	check(app._saves.peek(1).get("unresolved") == true and Runner.describe("jp", broken).is_empty(), "Slot 1 is unresolvable")
+	check(stages.all(visuals.thumbnail_ready), "The thumbnails' pictures arrive")
+	check(app._saves.peek(1).get("unresolved") == true and Runner.describe(_language, broken).is_empty(), "Slot 1 is unresolvable")
 	# Saving from the story keeps the card of the line on screen.
 	app._close_save_menu()
 	app._start_story()
@@ -413,12 +444,13 @@ func _check_screen() -> void:
 	var written: Dictionary = playing.snapshot()
 	Library.described.clear()
 	check(app._saves.write(30, written, live) and live.get("id") == written.beat, "A save from the screen")
-	check(app._saves.cards.get_card(written, "jp") == live and Library.described.is_empty(), "With its card at once")
+	check(app._saves.cards.get_card(written, _language) == live and Library.described.is_empty(), "With its card at once")
 	app._title()
 	await process_frame
 	app._open_save_menu(false)
 	await process_frame
 	check(Visuals.cache().misses == 0, "None built while drawing: %d" % Visuals.cache().misses)
+	_phase("leaving and overlays")
 	await _check_leaving(app)
 	app.queue_free()
 	await process_frame

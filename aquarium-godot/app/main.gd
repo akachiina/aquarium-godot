@@ -1,16 +1,22 @@
 extends Control
 
+const GameExit := preload("res://presentation/game_exit.gd")
 const SystemCommands := preload("res://presentation/system_commands.gd")
+const Notice := preload("res://presentation/system_notice.gd")
+const SavingIndicator := preload("res://presentation/saving_indicator.gd")
+const UiSounds := preload("res://presentation/ui_sounds.gd")
 const PanicCover := preload("res://presentation/panic_cover.gd")
 const Installer := preload("res://installation/game_installer.gd")
 const StoryImporter := preload("res://installation/story_importer.gd")
 const InstallScreen := preload("res://installation/install_screen.tscn")
+const Movie := preload("res://presentation/movie.gd")
 const BootScreen := preload("res://boot/boot_screen.tscn")
 const LoadingScreen := preload("res://presentation/loading_screen.gd")
 const TitleScreen := preload("res://title/title_screen.tscn")
 const ConfigScreen := preload("res://config/config_screen.tscn")
 const StoryScreen := preload("res://story/story_screen.tscn")
 const StoryScript := preload("res://story/story_screen.gd")
+const OpeningChoice := preload("res://story/story_opening_choice.gd")
 const StorySaves := preload("res://story/story_saves.gd")
 const Progress := preload("res://story/story_progress.gd")
 const SaveMenu := preload("res://story/story_save_menu.gd")
@@ -20,6 +26,7 @@ const ExtraScreen := preload("res://extra/extra_screen.gd")
 const StoryVisuals := preload("res://story/story_visuals.gd")
 const Library := preload("res://story/story_library.gd")
 const Runner := preload("res://story/story_runner.gd")
+const BackHistory := preload("res://story/story_back_history.gd")
 const ButtonTable := preload("res://config/button_table.gd")
 const Panels := preload("res://story/story_panels.gd")
 const ConfigLayout := preload("res://config/config_layout.gd")
@@ -35,7 +42,12 @@ const ImageSource := preload("res://presentation/image_source.gd")
 const Stage := preload("res://story/story_stage.gd")
 const GAME_ROOT := "user://game"
 
+@onready var _diagnostics := preload("res://diagnostics/performance_tools.gd").new()
 var _screen: Control
+var _system_notice: Notice
+var _saving_marker: SavingIndicator
+var _saving_sound: UiSounds
+var _menu_voice: AudioStreamPlayer
 var _config_parent: Control
 var _assets := Assets.new(GAME_ROOT)
 var _settings: Settings
@@ -55,39 +67,47 @@ var _menu_visuals: StoryVisuals
 var _overlay_had_input := false
 var _overlay_had_unhandled_input := false
 var _last_fullscreen := 177 # what "switch display mode" goes back to
+var _shutting_down := false
 var _suspended := false # the game is closing through Suspend: that save is the one that counts
 var _story_task := -1 # the conversion of the story data, when one is running
 var _stop_story_task := false # asked of that task when the game closes
 
 
 func _ready() -> void:
+	get_window().go_back_requested.connect(_on_go_back)
 	InputEvents.map_controller()
 	_settings = Settings.new()
+	_diagnostics.sample_extra = _performance_sample
+	_diagnostics.japanese = func() -> bool: return _settings.value("ui_language") == "jp"
+	add_child(_diagnostics)
+	_apply_window_title()
 	if _saves == null:
 		_saves = StorySaves.new()
 	add_child(_preparation)
 	_settings.apply_display(get_window())
+	_settings.apply_screen_awake()
 	_apply_cache_size()
 	_settings.changed.connect(_on_setting_changed)
 	get_window().focus_entered.connect(_on_focus.bind(true))
 	get_window().focus_exited.connect(_on_focus.bind(false))
-	if Installer.is_installed(GAME_ROOT):
+	if not Movie.decoder_available():
+		_setup("", "VLC could not be loaded. Use a build that includes VLC.")
+	elif Installer.is_installed(GAME_ROOT):
 		_boot()
 	else:
 		_setup()
 
 
-func _setup(message: String = "") -> void:
-	if not FileAccess.file_exists("user://settings.cfg") and OS.get_locale_language() == "ja":
-		_settings.set_value("ui_language", "jp") # first run: the system's language
+func _setup(message: String = "", blocker := "", repair_title := false) -> void:
 	var screen := InstallScreen.instantiate()
-	screen.setup(GAME_ROOT, message, str(_settings.value("ui_language")))
+	screen.setup(GAME_ROOT, message, str(_settings.value("ui_language")), blocker, repair_title)
 	screen.installed.connect(_boot)
 	screen.language_changed.connect(func(code: String) -> void: _settings.set_value("ui_language", code))
 	_show(screen)
 
 
 func _boot() -> void:
+	_diagnostics.mark(&"boot_begin")
 	Library.invalidate_cache() # An install or repair may just have replaced the scripts.
 	_apply_cursor()
 	_prepare_story_data()
@@ -103,22 +123,38 @@ func _boot() -> void:
 	await _build_menus(language)
 	if _screen != cover:
 		return
+	_diagnostics.mark(&"boot_menus_prepared")
+	_show_publisher(true)
+
+
+func _show_publisher(first_launch := false) -> void:
+	if _system_notice != null:
+		_system_notice.dismiss()
 	var screen := BootScreen.instantiate()
 	screen.setup(_assets, int(_settings.value("system_voice_enabled")) == 545)
-	screen.finished.connect(_first_screen)
+	screen.finished.connect(func() -> void:
+		var voice: Dictionary = screen.voice_handoff() if screen.skipped else {}
+		if first_launch:
+			_first_screen(screen.skipped, voice)
+		else:
+			_title("publisher_skip" if screen.skipped else "cold", voice))
 	_show(screen)
 
 
 ## After an update that changes the story data, it is converted again while the game goes on: a scene
 ## reached before its turn is converted then, as before.
 func _prepare_story_data() -> void:
-	if _story_task >= 0 or StoryImporter.prepared():
+	if _story_task >= 0:
 		return
 	_story_task = WorkerThreadPool.add_task(func() -> void:
-		var result: Dictionary = StoryImporter.ensure_all(GAME_ROOT, Callable(), [],
-			func() -> bool: return _stop_story_task)
-		for entry: Dictionary in result.skipped:
-			push_warning("Story data not prepared: %s (%s): %s" % [entry.scene, entry.language, entry.error]), false)
+		if not StoryImporter.prepared():
+			var result: Dictionary = StoryImporter.ensure_all(GAME_ROOT, Callable(), [],
+				func() -> bool: return _stop_story_task)
+			for entry: Dictionary in result.skipped:
+				push_warning("Story data not prepared: %s (%s): %s" % [entry.scene, entry.language, entry.error])
+		if not _stop_story_task:
+			preload("res://presentation/nmv_reader.gd").prepare_delta_movies(GAME_ROOT.path_join("movie"),
+				func() -> bool: return _stop_story_task), false)
 
 
 ## NOW LOADING, or plain black when CONFIG's "Loading Indicator" is on Hide (button.dat rows 158 and 159).
@@ -171,15 +207,19 @@ func _build_menus(language: String) -> void:
 		await _draw_once(config)
 		config.show_font_name(false)
 	if not is_instance_valid(_cached_save_menu):
+		var cover := _screen
 		var menu := _create_save_menu(language)
+		if menu == null:
+			return
+		_cached_save_menu = menu # _exit_tree owns it even before the first draw.
+		_cached_save_language = language
 		await get_tree().process_frame
-		if menu != null:
-			_cached_save_menu = menu
-			_cached_save_language = language
-			menu.open(false)
-			await _draw_once(menu)
-			if is_instance_valid(menu):
-				menu.hide()
+		if _screen != cover or is_queued_for_deletion() or not is_instance_valid(menu) or menu.get_parent() != null:
+			return
+		menu.open(false)
+		await _draw_once(menu)
+		if is_instance_valid(menu):
+			menu.hide()
 
 
 func _draw_once(screen: Control) -> void:
@@ -201,8 +241,9 @@ func _prepare_ahead(language: String, opening: bool) -> void:
 			_prepare_opening.bind(language))
 	for slot in range(1, StorySaves.TOTAL_SLOTS + 1):
 		var snapshot: Dictionary = _saves.stored(slot).get("snapshot", {})
-		if not snapshot.is_empty() and _saves.cards.get_card(snapshot, language).is_empty():
-			_saves.cards.request(snapshot, language)
+		var script_language := Runner.language_of(snapshot, language)
+		if not snapshot.is_empty() and _saves.cards.get_card(snapshot, script_language).is_empty():
+			_saves.cards.request(snapshot, script_language)
 
 
 func _prepare_opening(opening: Dictionary, language: String) -> void:
@@ -218,22 +259,27 @@ func _prepare_opening(opening: Dictionary, language: String) -> void:
 		_menu_visuals.request(picture)
 
 
-func _title() -> void:
+func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	_progress.flush()
-	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path:
+	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path and entry_mode == "default":
 		_screen.set_config_overlay(false)
 		return
 	var screen := TitleScreen.instantiate()
+	screen.entry_mode = entry_mode
+	screen.publisher_voice = publisher_voice
 	screen.cleared = _progress.system_flag(Progress.CLEAR_FLAG) == 1
 	if not screen.setup(_assets, _settings):
 		screen.free()
-		_setup("Could not open the title assets. Select the original folder to repair them.")
+		_setup("Could not open the title assets. Select the original folder to repair them.", "", true)
 		return
 	screen.config_requested.connect(_config)
-	screen.start_requested.connect(_start_story)
-	screen.extra_requested.connect(func() -> void: _start_story({}, Library.EXTRA_SCENE))
+	screen.exit_requested.connect(_exit_game)
+	screen.entrance_skip_requested.connect(func() -> void: _title("publisher_skip"))
+	screen.opening_requested.connect(func(extra: bool, mouse: bool) -> void:
+		_choose_opening(Library.EXTRA_SCENE if extra else Library.FIRST_SCENE, mouse))
 	screen.continue_requested.connect(_continue_story)
 	screen.bonus_requested.connect(_extra)
+	screen.bonus_voice_requested.connect(_bonus_voice)
 	_show(screen)
 	var language := str(_settings.value("ui_language"))
 	if _story_shown:
@@ -258,10 +304,10 @@ func _let_go(language: String) -> void:
 	Assets.prefetch(StoryScript.pictures(GAME_ROOT, language))
 
 
-func _config(speak_on_entry: bool = true) -> void:
+func _config(speak_on_entry: bool = true, keep_footer := false, previous_wallpaper: Texture2D = null) -> void:
+	_diagnostics.mark(&"config_open_begin")
 	var old_screen := _screen
-	var shared_bars_visible: bool = old_screen != null and old_screen.scene_file_path == StoryScreen.resource_path \
-		and old_screen.save_menu_visible()
+	var shared_bars_visible := keep_footer
 	var language := str(_settings.value("ui_language"))
 	if _config_layout == null or _config_language != language:
 		var layout := ConfigLayout.new()
@@ -284,6 +330,11 @@ func _config(speak_on_entry: bool = true) -> void:
 		if old_screen.scene_file_path == StoryScreen.resource_path:
 			old_screen.set_process_input(false)
 			old_screen.set_config_overlay(true)
+			var outgoing: Texture2D = old_screen.take_save_menu_wallpaper()
+			if outgoing != null:
+				shared_bars_visible = true
+				previous_wallpaper = outgoing
+				_ui_cue("select")
 	var can_save := _config_parent != null and _config_parent.scene_file_path == StoryScreen.resource_path
 	if is_instance_valid(_cached_config) and _cached_config_language != language:
 		_cached_config.free()
@@ -291,58 +342,221 @@ func _config(speak_on_entry: bool = true) -> void:
 	var reuse := is_instance_valid(_cached_config)
 	var screen: Control = _cached_config if reuse \
 		else _create_config(language, speak_on_entry, can_save, shared_bars_visible)
+	screen.set_previous_wallpaper(previous_wallpaper)
+	screen.set_sample_music(_config_parent.config_sample_track() if can_save else -1)
+	_stop_menu_voice()
 	add_child(screen)
 	if reuse:
 		screen.reopen(speak_on_entry, can_save, shared_bars_visible)
 	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path:
 		_screen.set_config_overlay(true)
 	_screen = screen
+	_diagnostics.mark(&"config_attached")
 
 
 func _create_config(language: String, speak_on_entry: bool, can_save: bool, shared_bars_visible: bool) -> Control:
 	var screen := ConfigScreen.instantiate()
-	screen.setup(_config_layout, _assets, _settings, speak_on_entry, can_save, shared_bars_visible)
+	screen.setup(_config_layout, _assets, _settings, speak_on_entry, can_save, shared_bars_visible, _notice())
 	screen.closed.connect(_close_config)
-	screen.save_menu_requested.connect(_open_save_menu)
+	screen.exit_requested.connect(_exit_game)
+	screen.save_menu_requested.connect(func(save: bool, play_select: bool) -> void:
+		_open_save_menu(save, true, play_select))
 	_cached_config = screen
 	_cached_config_language = language
 	return screen
 
 
-func _start_story(saved := {}, first := "") -> void:
-	var language := str(_settings.value("ui_language"))
+func _notice() -> Notice:
+	if _system_notice == null:
+		_system_notice = Notice.new()
+		_system_notice.name = "SystemNotice"
+		_system_notice.z_index = 2
+		_system_notice.setup(GAME_ROOT, UiFont.menu_font(GAME_ROOT), 16, _settings)
+		add_child(_system_notice)
+	return _system_notice
+
+
+func _saving_feedback(kind: String) -> void:
+	_notice().dismiss()
+	if _saving_marker == null:
+		_saving_marker = SavingIndicator.new()
+		_saving_marker.name = "SavingIndicator"
+		_saving_marker.z_index = 2
+		_saving_marker.setup(GAME_ROOT)
+		_saving_marker.finished.connect(_saving_finished)
+		add_child(_saving_marker)
+	_saving_marker.begin(kind)
+
+
+func _saving_finished(kind: String) -> void:
+	match kind:
+		"auto":
+			_notice().present_key("MSG_SAVE_AUTOSAVE")
+		"quick":
+			_notice().present_key("MSG_SAVE_QUICKSAVE")
+			_ui_cue("save")
+
+
+func _ui_cue(name: String) -> void:
+	if _saving_sound == null:
+		_saving_sound = UiSounds.new()
+		_saving_sound.setup(GAME_ROOT)
+		add_child(_saving_sound)
+	_saving_sound.cue(name)
+
+
+func _save_load_feedback(save: bool, play_select: bool) -> void:
+	# CONFIG already owns a SystemVoice player for its entry greeting.
+	if _screen.scene_file_path == ConfigScreen.resource_path:
+		_screen.save_menu_feedback(save, play_select)
+		return
+	if play_select:
+		_ui_cue("select")
+	UiSounds.play_save_load_voice(_menu_voice_player(), GAME_ROOT, int(_settings.value("system_voice_enabled")) == 545, save)
+
+
+func _menu_voice_player() -> AudioStreamPlayer:
+	if _menu_voice == null:
+		_menu_voice = AudioStreamPlayer.new()
+		_menu_voice.name = "MenuVoice"
+		_menu_voice.bus = &"SystemVoice"
+		add_child(_menu_voice)
+	return _menu_voice
+
+
+func _stop_menu_voice() -> void:
+	if _menu_voice != null:
+		_menu_voice.stop()
+
+
+func _choose_opening(first: String, mouse: bool, restoring := false, history := [],
+		info := "") -> bool:
+	var transition := -1
+	var delay := 0
+	if first == Library.EXTRA_SCENE:
+		var script := Library.scene("jp", first)
+		if script.ok:
+			var cues: Array = script.nodes[script.entry].cues
+			transition = StoryScript.extra_opening_crossfade(cues)
+			if transition >= 0 and not restoring:
+				var speed := roundi(clampf(float(_settings.value("option_256", 50)), 0.0, 100.0) * 32.0 / 100.0)
+				delay = Stage.transition_frames(int(cues[transition].frames), speed)
+	var choice := OpeningChoice.new()
+	if not choice.setup(_assets, mouse, float(_settings.value("menu_animation_speed", 50)), delay, _notice()):
+		choice.free()
+		_show_story_error("Could not open the original story language menu.")
+		return false
+	# Japanese continues after the menu. English loads a new script with its own crossfade.
+	choice.selected.connect(func(language: String) -> void:
+		var crossed := transition if language == "jp" else -1
+		_start_story({}, first, language, crossed, BackHistory.answer_opening(history, first, language)))
+	if not restoring:
+		choice.options_opened.connect(_autosave_opening.bind(first))
+	_show(choice)
+	if not info.is_empty():
+		choice.show_info(info)
+	return true
+
+
+func _autosave_opening(first: String) -> void:
+	if not StorySaves.wants(_settings, "choice"):
+		return
+	var checkpoint := {"opening_scene": first}
+	if _saves.autosave(checkpoint, Runner.opening_card(checkpoint)):
+		_saving_feedback("auto")
+	else:
+		push_warning("Could not autosave at the story language menu.")
+
+
+func _show_story_error(message: String) -> void:
+	_title()
+	if _screen.scene_file_path == TitleScreen.resource_path:
+		_screen.cancel_start()
+		_screen.show_message(message)
+
+
+func _start_story(saved := {}, first := "", selected_language := "", opening_crossfade := -1,
+		history: Variant = null, info := "") -> bool:
+	var opening := Runner.opening_scene_of(saved)
+	if not opening.is_empty():
+		return _choose_opening(opening, false, true, [], info)
+	var ui_language := str(_settings.value("ui_language"))
+	var language := selected_language if not selected_language.is_empty() else Runner.language_of(saved, ui_language)
+	_diagnostics.mark(&"story_setup_begin")
 	var screen := StoryScreen.instantiate()
 	screen.first_scene = first if not first.is_empty() else Library.FIRST_SCENE
-	if not screen.setup(_assets, _settings, language, _saves):
+	screen.opening_crossfade = opening_crossfade
+	screen.back_history = history
+	screen.previous_info = info
+	screen.set_notice(_notice())
+	if not screen.setup(_assets, _settings, language, _saves, ui_language):
 		screen.free()
-		_screen.cancel_start()
-		_screen.show_message("Could not load the original story.\n" + Library.last_error)
-		return
+		_diagnostics.mark(&"story_setup_failed")
+		_show_story_error("Could not load the original story.\n" + Library.last_error)
+		return false
 	screen.progress = _progress
 	screen.config_requested.connect(_config)
+	screen.exit_requested.connect(_exit_game)
+	screen.previous_start.connect(_previous_start)
 	screen.title_requested.connect(_return_to_title)
-	screen.story_ended.connect(_title)
+	screen.story_ended.connect(_show_publisher)
 	screen.slot_requested.connect(_story_slot_action)
 	screen.quick_requested.connect(_quick)
+	screen.save_feedback.connect(_saving_feedback)
+	screen.save_menu_feedback.connect(_save_load_feedback)
 	screen.suspend_requested.connect(_suspend)
 	screen.system_requested.connect(_system_command.bind(screen))
 	if _config_layout != null:
 		screen.key_defaults = _config_layout.keyboard_defaults
+	screen.begin_on_ready = saved.is_empty()
 	_show(screen)
 	_story_shown = true
-	if not saved.is_empty():
-		screen.restore(saved)
+	_diagnostics.mark(&"story_attached")
+	if not saved.is_empty() and not screen.restore(saved, info):
+		_show_story_error("セーブデータを読み込めませんでした。" if ui_language == "jp" else "Could not load the save.")
+		return false
+	return true
+
+
+## Previous reopens an answered language selector, or replays the original script-entry marker.
+## Neither the time spent on the initial selector nor its disk autosave is repeated.
+func _previous_start(target: Dictionary, history: Array) -> void:
+	var generic := BackHistory.previous_message(str(_settings.value("ui_language")))
+	if target.kind == "opening":
+		_choose_opening(target.scene, false, true, history, generic)
+		return
+	var repeated := BackHistory.push(history, BackHistory.entry(target.scene, target.language))
+	if target.language == "jp":
+		_choose_opening(target.scene, false, false, repeated, "最初に戻りました")
+	else:
+		_start_story({}, target.scene, "en", -1, repeated, " Returned to the beginning.")
 
 
 ## BONUS: the EXTRA MENU over what the player has unlocked. Closing it is the way back to the title.
+func _bonus_voice() -> void:
+	# Bank 4: the CG button is object 8, so SystemVoicePlay(7 + 8 - 8, -1) selects row 27.
+	var path := GAME_ROOT.path_join("system/02074.ogg")
+	if FileAccess.file_exists(path):
+		var voice := _menu_voice_player()
+		voice.stream = AudioStreamOggVorbis.load_from_file(path)
+		if voice.stream != null:
+			voice.play()
+
+
 func _extra() -> void:
 	var screen := ExtraScreen.new()
 	if not screen.setup(GAME_ROOT, str(_settings.value("ui_language")), _progress, _settings):
 		screen.free()
+		_screen.cancel_start()
 		_screen.show_message("Could not open the original BONUS data.")
 		return
-	screen.closed.connect(_title)
-	_show(screen)
+	screen.closed.connect(func() -> void:
+		_diagnostics.mark(&"bonus_return_requested")
+		_ui_cue("cancel")
+		_fade_to_black("BonusReturnCurtain", 12, _title.bind("bonus_return")))
+	_show(screen, true)
+	_diagnostics.mark(&"bonus_attached")
+	screen.enter_from_title()
 	_story_shown = true # its pictures are let go of on the way back, like the story's
 
 
@@ -350,7 +564,7 @@ func _continue_story() -> void:
 	_open_save_menu(false)
 
 
-func _open_save_menu(save: bool) -> void:
+func _open_save_menu(save: bool, config_button := false, play_select := true) -> void:
 	if is_instance_valid(_save_menu):
 		return
 	var language := str(_settings.value("ui_language"))
@@ -374,8 +588,11 @@ func _open_save_menu(save: bool) -> void:
 			menu.set_visuals(_config_parent.save_visuals())
 	_save_menu = menu
 	menu.can_save = _config_parent != null and _config_parent.scene_file_path == StoryScreen.resource_path
+	menu.key_defaults = _config_layout.keyboard_defaults if _config_layout != null else []
 	if _screen.scene_file_path == TitleScreen.resource_path:
 		_screen.set_config_overlay(true)
+		# LOAD draws a full black backing here. The title movie can keep playing without being drawn.
+		_screen.hide()
 	else:
 		_overlay_had_input = _screen.is_processing_input()
 		_overlay_had_unhandled_input = _screen.is_processing_unhandled_input()
@@ -386,6 +603,8 @@ func _open_save_menu(save: bool) -> void:
 	add_child(menu)
 	menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	menu.open(save, _screen.scene_file_path == ConfigScreen.resource_path)
+	if config_button and _screen.scene_file_path == ConfigScreen.resource_path:
+		_save_load_feedback(save, play_select)
 
 
 func _create_save_menu(language: String) -> SaveMenu:
@@ -393,6 +612,7 @@ func _create_save_menu(language: String) -> SaveMenu:
 		var bundle = _config_parent.save_menu_assets()
 		if bundle.language == language:
 			var shared_menu := SaveMenu.new()
+			shared_menu.set_notice(_notice())
 			if not shared_menu.setup_from_assets(bundle):
 				shared_menu.free()
 				return null
@@ -411,6 +631,7 @@ func _create_save_menu(language: String) -> SaveMenu:
 		push_warning("Could not open the original SAVE/LOAD assets.")
 		return null
 	var menu := SaveMenu.new()
+	menu.set_notice(_notice())
 	var cards := SaveCards.new(atlas, _saves, font, visuals, language)
 	if not menu.setup(GAME_ROOT, language, rows.rows, cards, _settings, font) \
 			or not menu.setup_confirmation(GAME_ROOT, language):
@@ -425,19 +646,23 @@ func _connect_save_menu(menu: SaveMenu) -> void:
 	menu.hide()
 	menu.standalone = true
 	menu.closed.connect(_close_save_menu)
+	menu.fade_started.connect(func() -> void:
+		if _save_menu == menu and _screen.scene_file_path == TitleScreen.resource_path:
+			_screen.show()) # The translucent exit fade reveals the live title.
 	menu.slot_requested.connect(_overlay_slot_action)
 	menu.lock_requested.connect(_saves.toggle_lock)
 	menu.system_requested.connect(_save_menu_system)
+	menu.mode_selected.connect(_save_load_feedback)
 
 
 func _close_save_menu() -> void:
 	_save_menu.hide()
 	remove_child(_save_menu)
 	_save_menu = null
+	_screen.show()
 	if _screen.scene_file_path == TitleScreen.resource_path:
 		_screen.set_config_overlay(false)
 	else:
-		_screen.show()
 		if _screen.has_method("set_save_menu_overlay"):
 			_screen.set_save_menu_overlay(false)
 		_screen.set_process_input(_overlay_had_input)
@@ -451,10 +676,10 @@ func _overlay_slot_action(slot: int, save: bool) -> void:
 			_write_slot(slot, _config_parent)
 			_save_menu.queue_redraw())
 	elif not save and entry.has("snapshot"):
-		_save_menu.confirm_slot(false, _load_overlay_slot.bind(entry.snapshot))
+		_save_menu.confirm_slot(false, _load_overlay_slot.bind(entry.snapshot, slot))
 
 
-func _load_overlay_slot(snapshot: Dictionary) -> void:
+func _load_overlay_slot(snapshot: Dictionary, slot := 0) -> void:
 	_load(func() -> void:
 		var story := _story_screen()
 		if story != null:
@@ -462,27 +687,54 @@ func _load_overlay_slot(snapshot: Dictionary) -> void:
 		_close_save_menu()
 		if _screen.scene_file_path == ConfigScreen.resource_path:
 			_close_config()
-		if _screen.scene_file_path == StoryScreen.resource_path:
-			_screen.refresh_save_ui(_screen.restore(snapshot))
-		else:
-			_start_story(snapshot))
+		_restore_story(snapshot, slot))
+
+
+func _restore_story(snapshot: Dictionary, slot := 0) -> bool:
+	var info := _load_message(slot) if slot > 0 else ""
+	if _screen.scene_file_path == StoryScreen.resource_path and Runner.opening_scene_of(snapshot).is_empty():
+		var restored: bool = _screen.restore(snapshot, info)
+		_screen.refresh_save_ui(restored)
+		return restored
+	return _start_story(snapshot, "", "", -1, null, info)
+
+
+func _load_message(slot: int) -> String:
+	var language := str(_settings.value("ui_language"))
+	var text := Notice.text_for(GAME_ROOT, language, "MSG_SAVE_LOAD")
+	if text.is_empty():
+		text = "Loaded to slot %s." if language == "en" else "スロット%sをロードしました"
+	return text % StorySaves.slot_label(slot)
 
 
 ## Loads behind the original's transition (see load_transition.gd). One load at a time.
 func _load(apply: Callable) -> void:
 	if has_node("LoadTransition"):
 		return
+	_diagnostics.mark(&"load_transition_begin")
 	var transition := LoadTransition.new()
+	var notice := _notice()
+	notice.dismiss()
+	transition.tree_exited.connect(func() -> void:
+		_diagnostics.mark(&"load_transition_end")
+		if is_instance_valid(notice):
+			notice.set_blocked(false))
 	add_child(transition)
 	var settled := func() -> bool:
 		return _screen == null or _screen.scene_file_path != StoryScreen.resource_path or _screen.settled()
-	transition.run(apply, settled, _loading_cover())
+	transition.run(func() -> void:
+		notice.set_blocked(true)
+		apply.call(), settled, _loading_cover())
 
 
 func _save_menu_system(sequence: int) -> void:
 	match sequence:
 		2:
-			if is_instance_valid(_save_menu):
+			if is_instance_valid(_save_menu) and _screen.scene_file_path == TitleScreen.resource_path:
+				# The native title LOAD hands its already-active footer to CONFIG in this callback.
+				_save_menu._set_operation(-1)
+				_open_config_from_save_menu(true)
+			elif is_instance_valid(_save_menu):
 				_save_menu.fade_out(_open_config_from_save_menu)
 			else:
 				_open_config_from_save_menu()
@@ -493,20 +745,23 @@ func _save_menu_system(sequence: int) -> void:
 			else:
 				leave.call()
 		4:
-			_save_menu.confirm_action(13, "confirm_exit", 243, get_tree().quit)
+			_save_menu.confirm_action(13, "confirm_exit", 243, _exit_game)
 
 
-func _open_config_from_save_menu() -> void:
+func _open_config_from_save_menu(keep_footer := false) -> void:
+	var wallpaper: Texture2D = _save_menu.wallpaper() if keep_footer and is_instance_valid(_save_menu) else null
 	_close_save_menu()
 	if _screen.scene_file_path != ConfigScreen.resource_path:
-		_config()
+		_config(true, keep_footer, wallpaper)
 
 
 func _leave_save_menu_for_title() -> void:
 	_close_save_menu()
 	if _screen.scene_file_path == ConfigScreen.resource_path:
 		_close_config()
-	if _screen.scene_file_path != TitleScreen.resource_path:
+	if _screen.scene_file_path == StoryScreen.resource_path:
+		_fade_to_publisher()
+	elif _screen.scene_file_path != TitleScreen.resource_path:
 		_title()
 
 
@@ -525,14 +780,18 @@ func _story_slot_action(slot: int, save: bool, edge: bool) -> void:
 			_screen.confirm_action(1, "option_%d" % option, option, func():
 				_load(func():
 					_screen.autosave("load")
-					_screen.refresh_save_ui(_screen.restore(entry.snapshot))))
+					_restore_story(entry.snapshot, slot)))
 
 
 ## Writes a save slot. The save it replaces is first copied to the newest Auto slot when CONFIG asks for that.
 func _write_slot(slot: int, story: Control) -> void:
-	if StorySaves.wants(_settings, "overwrite") and _saves.stored(slot).has("snapshot"):
-		_saves.autosave_copy(slot)
-	if not _saves.write(slot, story.snapshot(), story.card()):
+	var backup := StorySaves.wants(_settings, "overwrite") and _saves.stored(slot).has("snapshot")
+	if (not backup or _saves.autosave_copy(slot)) and _saves.write(slot, story.snapshot(), story.card()):
+		_saving_feedback("manual")
+		_notice().present_key("MSG_SAVE_SAVE", [slot])
+	else:
+		_ui_cue("fail")
+		_notice().present_key("MSG_SAVE_FAILED", [], true)
 		push_warning("Could not write save slot %d" % slot)
 
 
@@ -551,17 +810,19 @@ func _quick(save: bool) -> void:
 		return
 	if save:
 		story.confirm_action(2, "option_221", 221, func() -> void:
-			if not _saves.quicksave(story.snapshot(), story.card()):
+			if _saves.quicksave(story.snapshot(), story.card()):
+				_saving_feedback("quick")
+			else:
 				push_warning("Could not quicksave")
 			story.refresh_save_ui(false))
 		return
-	var slot := _saves.newest_in(StorySaves.QUICK_FIRST, StorySaves.QUICK_COUNT)
-	var entry := _saves.peek(slot) if slot > 0 else {}
+	var slot := StorySaves.QUICK_FIRST
+	var entry := _saves.peek(slot)
 	if entry.has("snapshot"):
 		story.confirm_action(3, "option_223", 223, func() -> void:
 			_load(func() -> void:
 				story.autosave("load")
-				story.refresh_save_ui(story.restore(entry.snapshot))))
+				_restore_story(entry.snapshot, slot)))
 
 
 ## The commands about the window and the machine (CONFIG's list): 17 minimise, 18 Panic Mode, 20 exit,
@@ -574,7 +835,7 @@ func _system_command(command: int, pressed: bool, story: Control) -> void:
 		18:
 			_panic()
 		20:
-			story.confirm_action(13, "confirm_exit", 243, get_tree().quit)
+			story.confirm_action(13, "confirm_exit", 243, _exit_game)
 		21:
 			var mode := int(_settings.value("window_mode"))
 			if mode == 178:
@@ -583,7 +844,9 @@ func _system_command(command: int, pressed: bool, story: Control) -> void:
 				_last_fullscreen = mode
 				_settings.set_value("window_mode", 178)
 		26:
-			SystemCommands.screenshot(get_viewport())
+			var path := SystemCommands.screenshot(get_viewport())
+			if not path.is_empty():
+				_notice().present_key("MSG_SYSTEM_SAVE_SCREENSHOT", [path.get_file()])
 		27:
 			SystemCommands.fast_mode(pressed)
 
@@ -593,11 +856,24 @@ func _panic() -> void:
 		return
 	var cover := PanicCover.new()
 	cover.name = "PanicCover"
+	cover.setup(GAME_ROOT)
+	var window := get_window()
+	var title_before := window.title
+	var notepad := Notice.text_for(GAME_ROOT, str(_settings.value("ui_language")), "MSG_SYSTEM_NOTEPADNAME")
+	if not notepad.is_empty():
+		window.title = notepad
 	AudioServer.set_bus_mute(AudioServer.get_bus_index("Master"), true)
 	cover.dismissed.connect(func() -> void:
 		cover.queue_free()
 		_settings.set_focused(get_window().has_focus())) # puts the master bus back as CONFIG says
+	cover.tree_exited.connect(func() -> void:
+		if is_instance_valid(window):
+			window.title = title_before
+			if is_inside_tree():
+				_apply_mouse_mode(window.has_focus()))
 	add_child(cover)
+	$GameCursor.hide()
+	_apply_mouse_mode(get_window().has_focus())
 
 
 ## Suspend: saves where the story is and exits; the next launch resumes from it.
@@ -615,20 +891,60 @@ func _suspend() -> void:
 
 ## The first screen after the boot movie: the title, or where the player left off. A suspended game resumes at once
 ## and its file is deleted; CONFIG's Autoload (row 189) loads the latest save instead.
-func _first_screen() -> void:
-	_title()
+func _first_screen(publisher_skipped := false, publisher_voice := {}) -> void:
+	_title("publisher_skip" if publisher_skipped else "cold", publisher_voice)
+	if _screen == null or _screen.scene_file_path != TitleScreen.resource_path:
+		return # Leave suspend and auto-load alone when the title could not open.
 	var saved := _saves.suspended()
 	if not saved.is_empty() and not Runner.describe("", saved).is_empty():
-		_saves.clear_suspend()
-		_start_story(saved)
+		if _start_story(saved):
+			_saves.clear_suspend()
 	elif int(_settings.value("option_189", 190)) == 189:
-		var entry := _saves.peek(_saves.newest_slot())
+		var slot := _saves.newest_slot()
+		var entry := _saves.peek(slot)
 		if entry.has("snapshot"):
-			_start_story(entry.snapshot)
+			_restore_story(entry.snapshot, slot)
 
 
 func _return_to_title() -> void:
-	_screen.confirm_action(12, "option_245", 245, _title)
+	_screen.confirm_action(12, "option_245", 245, _fade_to_publisher)
+
+
+## Native TITLE confirmation closes on black for 50 cs before loading bank 0.
+func _fade_to_publisher() -> void:
+	_fade_to_black("TitleReturnCurtain", 30, _show_publisher)
+
+
+## CFade mode 2 ends on black. TITLE uses 50 cs; cancelling the BONUS grid uses 20 cs.
+func _fade_to_black(curtain_name: String, frames: int, completed: Callable) -> void:
+	if has_node(NodePath(curtain_name)):
+		return
+	var step := roundi(clampf(float(_settings.value("option_256", 50)), 0.0, 100.0) * 32.0 / 100.0)
+	var duration := Stage.transition_frames(frames, step)
+	if duration == 0:
+		completed.call()
+		return
+	var departing := _screen
+	departing.set_process_input(false)
+	departing.set_process_unhandled_input(false)
+	departing.set_process(false)
+	var cover := ColorRect.new()
+	cover.name = curtain_name
+	cover.color = Color.BLACK
+	cover.modulate.a = 0.0
+	cover.z_index = 10
+	cover.focus_mode = Control.FOCUS_ALL
+	add_child(cover)
+	cover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cover.grab_focus()
+	var close := create_tween()
+	close.tween_method(func(ticks: float) -> void:
+		cover.modulate.a = floorf(floorf(ticks) * 256.0 / duration) / 256.0,
+		0.0, float(duration), duration / 60.0)
+	close.finished.connect(func() -> void:
+		cover.queue_free()
+		if _screen == departing:
+			completed.call())
 
 
 func _close_config() -> void:
@@ -638,7 +954,7 @@ func _close_config() -> void:
 	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path:
 		_screen.set_config_overlay(false)
 	elif _screen != null and _screen.scene_file_path == StoryScreen.resource_path:
-		_screen.reload_language(str(_settings.value("ui_language")))
+		_screen.reload_interface_language(str(_settings.value("ui_language")))
 		_screen.set_config_overlay(false)
 		_screen.set_process_input(true)
 	else:
@@ -646,6 +962,8 @@ func _close_config() -> void:
 
 
 func _on_setting_changed(key: String, _value: Variant) -> void:
+	if key == "option_201":
+		_settings.apply_screen_awake()
 	if key == "image_cache_mb":
 		_apply_cache_size()
 	if key in ["window_size", "window_mode", "lock_window"]:
@@ -654,12 +972,38 @@ func _on_setting_changed(key: String, _value: Variant) -> void:
 		_apply_mouse_mode(get_window().has_focus())
 	elif key == "mouse_cursor":
 		_apply_cursor()
-	elif key == "ui_language" and _screen != null and _screen.scene_file_path == ConfigScreen.resource_path:
-		_config.call_deferred(false)
+	elif key == "ui_language":
+		_apply_window_title()
+		if _screen != null and _screen.scene_file_path == ConfigScreen.resource_path:
+			_config.call_deferred(false)
+
+
+func _apply_window_title() -> void:
+	if OS.has_feature("pc"):
+		var names: Dictionary = ProjectSettings.get_setting("application/config/name_localized", {})
+		var locale := "ja" if _settings.value("ui_language") == "jp" else "en"
+		get_window().title = names.get(locale, "#AQUARIUM")
+
+
+## Mobile Back is a cancel press, not a window close or a remappable mouse click.
+func _on_go_back() -> void:
+	if _shutting_down:
+		return
+	var window := get_window()
+	var popup := window.get_last_exclusive_window()
+	if popup != null and popup != window and popup is AcceptDialog:
+		popup.notification(NOTIFICATION_WM_CLOSE_REQUEST)
+		return
+	var cancel := InputEventAction.new()
+	cancel.action = &"ui_cancel"
+	cancel.pressed = true
+	(popup if popup != null else window).push_input(cancel, true)
 
 
 func _on_focus(focused: bool) -> void:
-	_settings.set_focused(focused)
+	# The cover owns the master mute until it is dismissed, even through a focus change.
+	if not has_node("PanicCover"):
+		_settings.set_focused(focused)
 	_apply_mouse_mode(focused)
 
 
@@ -668,7 +1012,7 @@ func _apply_mouse_mode(focused: bool) -> void:
 		return
 	var confined := focused and get_window().mode == Window.MODE_FULLSCREEN and \
 		bool(_settings.value("confine_mouse_fullscreen"))
-	if focused and $GameCursor.texture != null:
+	if focused and $GameCursor.texture != null and not has_node("PanicCover"):
 		Input.mouse_mode = Input.MOUSE_MODE_CONFINED_HIDDEN if confined else Input.MOUSE_MODE_HIDDEN
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CONFINED if confined else Input.MOUSE_MODE_VISIBLE
@@ -700,13 +1044,14 @@ func _apply_cursor() -> void:
 func _process(_delta: float) -> void:
 	var cursor: TextureRect = $GameCursor
 	var pointer := get_local_mouse_position()
-	cursor.visible = cursor.texture != null and get_window().has_focus() and Rect2(Vector2.ZERO, size).has_point(pointer)
+	cursor.visible = cursor.texture != null and not has_node("PanicCover") \
+		and get_window().has_focus() and Rect2(Vector2.ZERO, size).has_point(pointer)
 	if cursor.visible:
 		cursor.position = pointer
 	# At the title and in the menus nothing else drives what was prepared ahead.
 	if _screen != null and _screen.scene_file_path != StoryScreen.resource_path:
 		_saves.cards.pump()
-		StoryVisuals.cache().pump(2000)
+		StoryVisuals.cache().pump_frame(2000)
 
 
 ## "Autosave when exiting the game": not when it closes through Suspend, whose own save is the one that counts.
@@ -715,8 +1060,34 @@ func _autosave_on_exit() -> bool:
 	return not _suspended and story != null and story.autosave("exit")
 
 
-func _exit_tree() -> void:
+func _exit_game() -> void:
+	if _shutting_down:
+		return
+	_shutting_down = true
+	SystemCommands.fast_mode(false) # The farewell takes input, including Fast Mode key releases.
+	# Save the moment the player accepted EXIT, not a later AUTO line under the farewell.
 	_autosave_on_exit()
+	if int(_settings.value("exit_message")) == 0:
+		get_tree().quit()
+		return
+	_stop_menu_voice()
+	var speed := roundi(clampf(float(_settings.value("option_256", 50)), 0.0, 100.0) * 32.0 / 100.0)
+	for screen: Control in [_screen, _config_parent]:
+		if is_instance_valid(screen) and screen.scene_file_path == TitleScreen.resource_path:
+			screen.prepare_for_exit()
+	var story := _story_screen()
+	if story != null:
+		story.get_node("Audio").fade_for_exit(GameExit.audio_seconds(speed))
+		story.process_mode = Node.PROCESS_MODE_DISABLED
+	var farewell := GameExit.new()
+	farewell.name = "GameExit"
+	add_child(farewell)
+	farewell.start(GAME_ROOT, int(_settings.value("system_voice_enabled")) == 545, speed)
+
+
+func _exit_tree() -> void:
+	if not _shutting_down:
+		_autosave_on_exit()
 	_progress.flush()
 	if _story_task >= 0:
 		_stop_story_task = true # not to freeze the closing window until every script is done
@@ -737,9 +1108,39 @@ func _exit_tree() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
-func _show(screen: Control) -> void:
+func _show(screen: Control, keep_menu_voice := false) -> void:
+	if not keep_menu_voice:
+		_stop_menu_voice()
 	if _screen != null:
 		remove_child(_screen)
 		_screen.queue_free()
 	_screen = screen
 	add_child(screen)
+	if screen.scene_file_path in [TitleScreen.resource_path, InstallScreen.resource_path]:
+		_diagnostics.attach_surface(screen)
+		if screen.scene_file_path == TitleScreen.resource_path:
+			_diagnostics.mark(&"title_attached")
+
+
+## Sample counts and screen state only while recording is active.
+func _performance_sample() -> Dictionary:
+	var data := StoryVisuals.cache().diagnostics()
+	data["game_cursor_visible"] = $GameCursor.is_visible_in_tree()
+	data["cursor_inside"] = Rect2(Vector2.ZERO, size).has_point(get_local_mouse_position())
+	data["ui_textures_built"] = Assets.built
+	data["preparation_workers"] = _preparation.running()
+	if is_instance_valid(_save_menu):
+		data["screen"] = "title_save_load" if _screen.scene_file_path == TitleScreen.resource_path else "config_save_load"
+	elif _screen is ExtraScreen:
+		data["screen"] = "bonus"
+	elif is_instance_valid(_screen):
+		match _screen.scene_file_path:
+			"res://story/story_screen.tscn":
+				var menu := _screen.get_node_or_null("SaveMenu") as Control
+				data["screen"] = "story_save_load" if menu != null and menu.is_visible_in_tree() else "story"
+			"res://config/config_screen.tscn": data["screen"] = "config"
+			"res://title/title_screen.tscn": data["screen"] = "title"
+			"res://installation/install_screen.tscn": data["screen"] = "installer"
+			"res://boot/boot_screen.tscn": data["screen"] = "publisher"
+			_: data["screen"] = "other"
+	return data

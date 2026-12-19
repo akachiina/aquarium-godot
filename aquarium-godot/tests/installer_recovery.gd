@@ -10,6 +10,7 @@ extends SceneTree
 
 const Job := preload("res://installation/install_job.gd")
 const Installer := preload("res://installation/game_installer.gd")
+const FolderCheck := preload("res://installation/folder_check.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 
 const TARGET := "user://recovery_game"
@@ -35,6 +36,17 @@ func _initialize() -> void:
 
 
 func _quick() -> void:
+	var tree := "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FAQUARIUM"
+	_check(Installer.source_file(tree, "Aquarium.exe") == tree + "#Aquarium.exe",
+		"a folder selected by Android SAF resolves a child by fragment")
+	_check(Installer.source_file(tree, "System-en.pac") == tree + "#System-en.pac",
+		"pack names retain their on-disk casing")
+	_check(Installer.source_file(tree + "#", "Voice.pac") == tree + "#Voice.pac"
+		and Installer.source_file(tree + "#disc", "Voice.pac") == tree + "#disc/Voice.pac",
+		"an existing fragment is not escaped or duplicated")
+	for source: String in ["/games/AQUARIUM", "C:/Games/AQUARIUM", "games/AQUARIUM"]:
+		_check(Installer.source_file(source, "System.pac") == source + "/System.pac",
+			"desktop source paths still use normal path joining")
 	var base := ProjectSettings.globalize_path("user://recovery_quick")
 	_remove_tree(base)
 	DirAccess.make_dir_recursive_absolute(base.path_join("source"))
@@ -52,6 +64,17 @@ func _quick() -> void:
 	DirAccess.make_dir_recursive_absolute(base.path_join("game/.installed"))
 	FileAccess.open(base.path_join("game/.installed/System"), FileAccess.WRITE).close()
 	_check(Installer.was_interrupted(base.path_join("game")), "a receipt without a manifest is an interrupted install")
+	var source := base.path_join("source")
+	var target := base.path_join("game")
+	for pack: String in Installer.PACKS:
+		_write_fixture(source.path_join(pack + ".pac"), "nonempty check fixture")
+	var remaining := FolderCheck.MARGIN + 1
+	_check(FolderCheck.check(source, remaining).state == "no_space", "fresh install still checks the size estimate")
+	var resume := FolderCheck.check(source, remaining, target)
+	_check(resume.state == "ok" and not resume.has("need") and resume.have == remaining,
+		"a packed total does not block resume; the worker validates the remaining size")
+	DirAccess.remove_absolute(source.path_join("Voice.pac"))
+	_check(FolderCheck.check(source, remaining, target).state == "missing_pac", "resume still needs the original files")
 	# progress never goes back and only the manifest makes it whole
 	job.report("unpack", "a", 0.5)
 	job.report("unpack", "a", 0.2)
@@ -59,7 +82,10 @@ func _quick() -> void:
 	_check(job.snapshot().fraction == 0.99, "progress only grows and stops short of 1 before the end (%f)" % job.snapshot().fraction)
 	_check(Installer.ORDER.size() == Installer.PACKS.size() and Installer.ORDER.all(func(p: String) -> bool: return p in Installer.PACKS), "the extraction order covers every pack")
 	_check(Installer.ORDER.slice(0, 2) == ["System", "System-en"], "the message window and fonts come first")
-	_check_ready_install(base.path_join("ready"))
+	_write_fixture(source.path_join("Voice.pac"), "nonempty check fixture")
+	var ready := base.path_join("ready")
+	_check_ready_install(ready)
+	await _check_repair_picker(source, ready)
 	_remove_tree(base)
 
 
@@ -85,8 +111,35 @@ func _check_ready_install(target: String) -> void:
 	DirAccess.remove_absolute(target.path_join("bgm"))
 	_check(not Installer.is_installed(target), "a missing pack directory is rejected")
 	DirAccess.make_dir_recursive_absolute(target.path_join("bgm"))
-	DirAccess.remove_absolute(target.path_join(Assets.PATHS["title.buttons"]))
+	var atlas := target.path_join(Assets.PATHS["title.buttons"])
+	DirAccess.remove_absolute(atlas)
 	_check(not Installer.is_installed(target), "a missing title asset is rejected")
+	_write_fixture(atlas, "fixture")
+
+
+## Selecting a folder clears the visible warning, not the request to repair the installation.
+func _check_repair_picker(source: String, target: String) -> void:
+	_check(Installer.is_installed(target), "repair starts with a ready marker")
+	var port := SubViewport.new()
+	port.size = Vector2i(1920, 1080)
+	root.add_child(port)
+	var screen: Control = load("res://installation/install_screen.tscn").instantiate()
+	screen.animate = false
+	screen.setup(target, "Could not open the title assets.", "en", "", true)
+	port.add_child(screen)
+	await process_frame
+	var picker: FileDialog = screen.get_node("%FolderPicker")
+	picker.dir_selected.emit(source)
+	screen.get("_install").pressed.emit()
+	var job: RefCounted = screen.get("_job")
+	while job.running():
+		await process_frame
+	var result: Dictionary = job.snapshot()
+	_check(not result.ok and result.code == "corrupt" and result.error == "System.pac",
+		"repair checks the selected PAC instead of accepting the existing marker")
+	_check(Installer.is_installed(target), "a failed repair preflight leaves the existing marker intact")
+	port.queue_free()
+	await process_frame
 
 
 static func _write_fixture(path: String, content: String) -> void:
@@ -143,6 +196,17 @@ func _full(original: String) -> void:
 	_check(not DirAccess.dir_exists_absolute(target.path_join("manual")), "new installs do not copy the manual")
 	_check(_partials(target).is_empty(), "no half-written file is left")
 	_check(done.ready.size() == Installer.PACKS.size(), "every pack was announced")
+	var logo := target.path_join(Assets.PATHS["title.logo"])
+	var original_logo := FileAccess.get_file_as_bytes(logo)
+	var invalid_logo := original_logo.duplicate()
+	invalid_logo[0] ^= 0xFF
+	var file := FileAccess.open(logo, FileAccess.WRITE)
+	file.store_buffer(invalid_logo)
+	file.close()
+	_check(Installer.is_installed(target), "the same-size corrupt logo appears installed")
+	done = await _run(job, original, target, true)
+	_check(done.ok and FileAccess.get_file_as_bytes(logo) == original_logo,
+		"repair restores a corrupt title image despite a matching pack receipt")
 	_remove_tree(target)
 	await _close_while_installing(original, target)
 
@@ -184,8 +248,8 @@ func _close_while_installing(original: String, target: String) -> void:
 	_remove_tree(target)
 
 
-func _run(job: Job, source: String, target: String) -> Dictionary:
-	if not job.start(source, target):
+func _run(job: Job, source: String, target: String, repair := false) -> Dictionary:
+	if not job.start(source, target, repair):
 		return {"ok": false, "code": "thread"}
 	while not job.finished():
 		await process_frame

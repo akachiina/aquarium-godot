@@ -422,21 +422,36 @@ func _check_second_scene() -> void:
 			[0x1FC, [100, 100, 3, 100, 0]]]:
 		rain.append(Commands.cue(call[0], call[1]))
 	check(rain.all(func(cue: Variant) -> bool: return cue is Dictionary and not cue.is_empty()), "Group calls convert: %s" % [rain])
+	var rain_seed := 0 # Exercise the same spread before and after restoring; the actual rain remains random.
 	var wet: RefCounted = stage.get_script().new()
+	wet._groups._random.seed = rain_seed
 	wet.play(rain)
 	var drops: Array = wet.picture().get("groups", [])
 	check(drops.size() > 10 and drops.all(func(drop: Dictionary) -> bool: return drop.name == "rain.spm" and drop.y < 740 and drop.x >= -420 and drop.x < 2280), "A faded-in group is already spread out: %d" % drops.size())
 	check(drops.any(func(drop: Dictionary) -> bool: return drop.y > 300), "down the screen, not only at its birth line")
+	check(drops.all(func(drop: Dictionary) -> bool: return drop.alpha == 0.0), "A new mode-3 rain group starts its prewarmed drops at zero alpha")
 	var before := str(drops)
 	wet.advance(2)
 	check(str(wet.picture().groups) != before and wet.picture().groups.size() > 10, "and it goes on falling")
+	drops = wet.picture().groups
+	var passing: Array = drops.filter(func(drop: Dictionary) -> bool: return drop.age >= 2)
+	var newborn: Array = drops.filter(func(drop: Dictionary) -> bool: return drop.age < 2)
+	check(not passing.is_empty() and passing.all(func(drop: Dictionary) -> bool: return is_equal_approx(drop.alpha, 2.0 / 60.0)),
+		"The already moving drops fade in over the authored 60 ticks")
+	check(newborn.size() == 2 and newborn.all(func(drop: Dictionary) -> bool: return drop.alpha == 1.0),
+		"Newborn drops take the group's target alpha immediately")
 	var skipped: RefCounted = stage.get_script().new()
 	skipped.play(rain)
 	skipped.complete()
 	check(skipped.state() == wet.state() and skipped.state().groups[100].alpha == 1.0, "Skip reaches the same state")
+	check(skipped.picture().groups.all(func(drop: Dictionary) -> bool: return drop.alpha == 1.0),
+		"Skipping also lands the prewarmed drops, not just their saved target")
 	var reloaded: RefCounted = stage.get_script().new()
+	reloaded._groups._random.seed = rain_seed
 	reloaded.restore(wet.state())
 	check(reloaded.state() == wet.state() and reloaded.picture().groups.size() > 10, "A load brings the rain back")
+	check(reloaded.picture().groups.all(func(drop: Dictionary) -> bool: return drop.alpha == 1.0),
+		"A restore keeps the final intensity without playing the fade over again")
 	check(wet.pulsing() and not wet.animating(), "Rain never ends, so nothing waits for it")
 	wet.play([Commands.cue(0x1F2, [100])])
 	check(not wet.state().has("groups") and not wet.picture().has("groups"), "Removing a group takes its marks at once")
@@ -449,6 +464,7 @@ func _check_second_scene() -> void:
 	check(love.picture().groups.is_empty(), "Nothing before the interval")
 	love.advance(1)
 	check(love.picture().groups.size() == 1 and love.picture().groups[0].y == 300.0, "One mark after it: %s" % [love.picture().groups])
+	check(love.picture().groups[0].alpha == 1.0, "Groups without FadeObjectGroup keep their full image alpha")
 	love.advance(60)
 	check(is_equal_approx(love.picture().groups[0].y, 240.0), "rising a pixel a frame: %s" % [love.picture().groups[0].y])
 	love.advance(241)
@@ -459,13 +475,21 @@ func _check_second_scene() -> void:
 		"queue": false, "wait": false}, "RasterXObject: %s" % [raster])
 	var waving: RefCounted = stage.get_script().new()
 	waving.play([{"c": "icon", "id": 10, "name": "feelicon.spm", "page": 0, "x": 0, "y": 0}, raster])
-	waving.advance(60)
-	var half_wave: Dictionary = waving.picture().layers[10].wave
-	check(is_equal_approx(half_wave.amplitude, 2.0) and is_equal_approx(half_wave.clock, 7680.0), "Half the ramp: %s" % half_wave)
-	waving.advance(188)
-	check(is_equal_approx(waving.picture().layers[10].wave.amplitude, 4.0)
-		and is_equal_approx(waving.picture().layers[10].wave.clock, fmod(512.0 * (60.0 + 128.0), 65536.0)),
-		"and a period of 128 frames after it: %s" % waving.picture().layers[10].wave)
+	# CCounter gives integer speed before it advances for the next tick.
+	var previous := 0.0
+	for point: Array in [[0.0, 0, 0], [29.5, 0, 896], [30.0, 1, 960], [60.0, 2, 5760],
+			[90.0, 3, 14400], [119.0, 3, 26432], [120.0, 4, 26880], [128.0, 4, 30976],
+			[248.0, 4, 26880]]:
+		waving.advance(point[0] - previous)
+		var wave: Dictionary = waving.picture().layers[10].wave
+		check(wave.amplitude == point[1] and wave.clock == point[2],
+			"Native raster at age %s: %s" % [point[0], wave])
+		previous = point[0]
+	var batched: RefCounted = stage.get_script().new()
+	batched.play([{"c": "icon", "id": 10, "name": "feelicon.spm", "page": 0, "x": 0, "y": 0}, raster])
+	batched.advance(248)
+	check(batched.picture().layers[10].wave == waving.picture().layers[10].wave,
+		"The same clock is reached at any frame grouping")
 	stage.play([{"c": "screen_zoom", "zoom": 105, "frames": 12, "wait": false}])
 	stage.advance(12.0)
 	check(is_equal_approx(stage.picture().screen_zoom, 1.05) and stage.state().screen_zoom == 1.05, "The zoom stays")
@@ -576,7 +600,7 @@ func _check_other_destination() -> void:
 	check(step.kind == "stop" and step.get("title", false) and not step.cues.is_empty(), "The end of mar_01_01 returns to the title: %s" % [step.get("reason")])
 	# CancelSkipMode and VoicePlay (0x92, 0x225).
 	check(Commands.cue(0x92, []) == {"c": "cancel_skip"}, "0x92 cancels skip mode")
-	check(Commands.cue(0x225, [1, "Change_View_Akarui", 0]) == {"c": "sound", "name": "change_view_akarui"}, "0x225 plays a sound")
+	check(Commands.cue(0x225, [1, "Change_View_Akarui", 0]) == {"c": "voice", "name": "change_view_akarui", "character": 1}, "0x225 plays the character's voice")
 	# The English script writes furigana with an empty reading around an emphasised word.
 	var marked: Dictionary = load("res://story/story_library.gd")._markup("Which means the @rheroine@@ is me!")
 	check(marked.text == "Which means the heroine is me!" and marked.ruby.is_empty(), "An empty reading: %s" % marked)
@@ -624,6 +648,12 @@ func _check_autosaves() -> void:
 	check(saves.autosave(made[1]) and beat.call(121) == made[1].beat and beat.call(122) == made[0].beat,
 		"A newer one pushes the older down")
 	saves.toggle_lock(122)
+	check(not saves.stored(122).get("locked", false) and not saves.edit_comment(122, "changed")
+		and not saves.delete_slot(122), "Players cannot toggle, edit or delete an Auto slot")
+	# Keep the protection flag on Auto slots from legacy catalogues.
+	var legacy := saves.stored(122)
+	legacy["locked"] = true
+	saves._commit(122, legacy)
 	saves.autosave(made[2])
 	check(beat.call(121) == made[2].beat and beat.call(122) == made[0].beat and beat.call(123) == made[1].beat,
 		"A locked autosave stays where it is: %s" % [[beat.call(121), beat.call(122), beat.call(123)]])
@@ -639,8 +669,34 @@ func _check_autosaves() -> void:
 	broken.store_var("not a catalogue")
 	broken.close()
 	var damaged := FileAccess.get_file_as_bytes(catalogue)
-	check(not Saves.new(directory).autosave(made[0]) and FileAccess.get_file_as_bytes(catalogue) == damaged,
+	var damaged_saves := Saves.new(directory)
+	check(not damaged_saves.autosave(made[0]) and FileAccess.get_file_as_bytes(catalogue) == damaged,
 		"A catalogue that cannot be read is never replaced behind the player's back")
+	damaged_saves.toggle_lock(1)
+	check(damaged_saves.stored(1).is_empty() and FileAccess.get_file_as_bytes(catalogue) == damaged,
+		"A lock click does not replace an unreadable catalogue")
+	broken = FileAccess.open(catalogue, FileAccess.WRITE)
+	broken.store_var({1: null, 2: {"locked": true}})
+	broken.close()
+	damaged = FileAccess.get_file_as_bytes(catalogue)
+	damaged_saves = Saves.new(directory)
+	check(damaged_saves.stored(2).get("locked", false), "Valid entries in a damaged catalogue still load")
+	damaged_saves.toggle_lock(3)
+	check(damaged_saves.stored(3).is_empty() and FileAccess.get_file_as_bytes(catalogue) == damaged,
+		"A malformed slot entry is not discarded when another slot changes")
+	broken = FileAccess.open(catalogue, FileAccess.WRITE)
+	broken.store_var({2: {"locked": true}, Saves.TOTAL_SLOTS + 1: {"locked": true}})
+	broken.close()
+	damaged = FileAccess.get_file_as_bytes(catalogue)
+	damaged_saves = Saves.new(directory)
+	damaged_saves.toggle_lock(3)
+	check(damaged_saves.stored(2).get("locked", false) and damaged_saves.stored(3).is_empty()
+		and FileAccess.get_file_as_bytes(catalogue) == damaged,
+		"Changing a known slot does not erase an unsupported catalogue entry")
+	DirAccess.remove_absolute(catalogue)
+	var clean := Saves.new(directory)
+	clean.toggle_lock(1)
+	check(Saves.new(directory).stored(1).get("locked", false), "A fresh catalogue still saves a lock")
 	DirAccess.remove_absolute(catalogue)
 	DirAccess.remove_absolute(directory)
 	_completed += 1

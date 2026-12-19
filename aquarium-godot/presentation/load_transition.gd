@@ -21,6 +21,7 @@ func darkness() -> float:
 ## is what shows meanwhile (NOW LOADING or plain black).
 func run(apply: Callable, settled: Callable, cover: Control) -> void:
 	name = "LoadTransition"
+	z_index = 2 # Cover the music name above the story and its menus.
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_black.color = Color.BLACK
 	_black.modulate.a = 0.0

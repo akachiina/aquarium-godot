@@ -7,18 +7,22 @@ const Installer := preload("res://installation/game_installer.gd")
 const MARGIN := 50 * 1024 * 1024 # reserve for the generated title catalog and story data
 
 ## {state, count?, file?, need?, have?}; state: none, no_exe, missing_pac, no_space, ok.
-static func check(folder: String, space_left: int) -> Dictionary:
+static func check(folder: String, space_left: int, target := "", repair_title := false) -> Dictionary:
 	if folder.is_empty():
 		return {"state": "none"}
-	if not FileAccess.file_exists(folder.path_join("Aquarium.exe")):
+	if not FileAccess.file_exists(Installer.source_file(folder, "Aquarium.exe")):
 		return {"state": "no_exe"}
 	var need := MARGIN
 	for pack: String in Installer.PACKS:
-		var path := folder.path_join(pack + ".pac")
+		var path := Installer.source_file(folder, pack + ".pac")
 		var file := FileAccess.open(path, FileAccess.READ)
-		if file == null or file.get_length() == 0:
+		if file == null or file.get_length() <= 0:
 			return {"state": "missing_pac", "file": pack + ".pac"}
 		need += file.get_length()
+	# The packed total is only a fresh-install estimate. The worker checks
+	# which packs need extraction on resume or repair.
+	if repair_title or (not target.is_empty() and Installer.was_interrupted(target)):
+		return {"state": "ok", "count": Installer.PACKS.size(), "have": space_left}
 	if space_left < need:
 		return {"state": "no_space", "need": need, "have": space_left}
 	return {"state": "ok", "count": Installer.PACKS.size(), "have": space_left, "need": need}
@@ -41,7 +45,7 @@ static func suggest() -> String:
 	for relative in ["Games/Aquarium", "Games/AQUARIUM", "Documents/Aquarium", "Documentos/Aquarium", "Downloads/Aquarium", "Desktop/Aquarium"]:
 		candidates.append(home.path_join(relative))
 	for candidate in candidates:
-		if not candidate.is_empty() and FileAccess.file_exists(candidate.path_join("Aquarium.exe")):
+		if not candidate.is_empty() and FileAccess.file_exists(Installer.source_file(candidate, "Aquarium.exe")):
 			return candidate
 	return ""
 

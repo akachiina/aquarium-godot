@@ -15,6 +15,7 @@ var error := ""
 
 var _file: FileAccess
 var _stride := 0
+var _horizontal_bgra := false
 ## One entry per frame: offset and size of the key payload that holds its picture.
 var _key_offset := PackedInt64Array()
 var _key_size := PackedInt64Array()
@@ -36,16 +37,24 @@ static func header(path: String) -> Dictionary:
 			or b.slice(25, 29).get_string_from_ascii() != "GraF":
 		return {}
 	return {
-		"fps": b.decode_u16(15), "render_scale": b.decode_u16(17), "step_ms": b.decode_u16(19),
+		"mode": b[7], "fps": b.decode_u16(15), "render_scale": b.decode_u16(17), "step_ms": b.decode_u16(19),
 		"last_ms": b.decode_u32(21), "width": b.decode_u32(29), "height": b.decode_u32(33),
 	}
 
 
-func open(path: String) -> bool:
+func open(path: String, use_prepared := true) -> bool:
 	close()
 	var info := header(path)
 	if info.is_empty():
 		return _fail("not an NMV file: " + path)
+	if info.mode == 0 and use_prepared:
+		var source := FileAccess.open(path, FileAccess.READ)
+		if source != null:
+			var cached := _prepared_path(path, source.get_length())
+			if FileAccess.file_exists(cached) and open(cached, false):
+				return true
+			close()
+	_horizontal_bgra = info.mode == 0
 	width = info.width
 	height = info.height
 	fps = info.fps
@@ -84,6 +93,10 @@ func open(path: String) -> bool:
 		else:
 			return _fail("unknown block '%s' at %d" % [tag, pos])
 	return true
+
+
+func needs_unfilter() -> bool:
+	return _horizontal_bgra
 
 
 func frame_count() -> int:
@@ -131,6 +144,8 @@ func frame_image(n: int) -> Image:
 			for x in range(width * 4):
 				_scratch[y * width * 4 + x] = raw[y * _stride + x]
 		raw = _scratch.duplicate()
+	if _horizontal_bgra:
+		raw = _unfilter_bgra(raw, width, height)
 	var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, raw)
 	_cached = image
 	_cached_key = off
@@ -160,6 +175,77 @@ func close() -> void:
 ## Bytes this reader keeps alive: one decoded picture.
 func memory_bytes() -> int:
 	return width * height * 4 if _cached != null else 0
+
+
+## Mode 0 stores the horizontal difference of each BGRA channel, independently per row.
+## Sum the alternating byte lanes in parallel without carrying into an adjacent channel.
+static func _unfilter_bgra(bytes: PackedByteArray, w: int, h: int) -> PackedByteArray:
+	var words := bytes.to_int32_array()
+	for y in h:
+		var rb := 0
+		var ga := 0
+		var i := y * w
+		for _x in w:
+			var delta := words[i]
+			rb = (rb + (delta & 0x00ff00ff)) & 0x00ff00ff
+			ga = (ga + ((delta >> 8) & 0x00ff00ff)) & 0x00ff00ff
+			words[i] = (rb >> 16) | ((rb & 255) << 16) | (ga << 8)
+			i += 1
+	return words.to_byte_array()
+
+
+static func _prepared_path(path: String, source_size: int) -> String:
+	return "user://prepared-movies/v1/%s.%s.%d.%d.nmv" % [path.get_file().get_basename(),
+		ProjectSettings.globalize_path(path).simplify_path().sha256_text().left(12), source_size, FileAccess.get_modified_time(path)]
+
+
+## On the existing preparation worker, normalize delta-coded movies once. Keep the source and
+## timestamps; only atomically published, complete files are used. No derivative is required to play.
+static func prepare_delta_movies(directory: String, cancelled: Callable) -> void:
+	for name: String in DirAccess.get_files_at(directory):
+		if cancelled.call():
+			return
+		if not name.ends_with(".nmv"):
+			continue
+		var path := directory.path_join(name)
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file == null:
+			continue
+		var head := file.get_buffer(HEADER_BYTES + 1)
+		if head.size() != HEADER_BYTES + 1 or head[7] != 0 or head.slice(0, 4).get_string_from_ascii() != "NMH-":
+			continue
+		var target := _prepared_path(path, file.get_length())
+		if FileAccess.file_exists(target) or DirAccess.make_dir_recursive_absolute(target.get_base_dir()) != OK:
+			continue
+		var reader := new()
+		if not reader.open(path, false):
+			continue
+		var temporary := "%s.%d.partial" % [target, OS.get_process_id()]
+		var output := FileAccess.open(temporary, FileAccess.WRITE)
+		if output == null:
+			continue
+		head[7] = 2
+		var complete := output.store_buffer(head)
+		for frame in reader.frame_count():
+			if not complete or cancelled.call():
+				complete = false
+				break
+			var picture: Image = reader.frame_image(frame)
+			if picture == null:
+				complete = false
+				break
+			var raw := picture.get_data()
+			# Ready NMVs use the same 16-byte row alignment as the source.
+			if reader._stride != reader.width * 4:
+				complete = false
+				break
+			var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
+			if frame > 0:
+				complete = output.store_buffer("GraK".to_ascii_buffer()) and output.store_32(reader.timestamp(frame))
+			complete = complete and not packed.is_empty() and output.store_32(packed.size()) and output.store_buffer(packed)
+		output.close()
+		if not complete or DirAccess.rename_absolute(temporary, target) != OK:
+			DirAccess.remove_absolute(temporary)
 
 
 func _add(offset: int, size: int, stamp: int) -> void:

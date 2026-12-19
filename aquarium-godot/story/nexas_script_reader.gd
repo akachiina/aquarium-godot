@@ -7,6 +7,16 @@ const FUNCTION_BLOCK_SIZE := 68
 
 
 func parse(data: PackedByteArray) -> Dictionary:
+	return _parse(data, true)
+
+
+## Playback already has a validated graph; it needs the global strings, not thousands of instruction
+## dictionaries. Walk the same record layout and check all counts and terminators in either mode.
+func read_text_table(data: PackedByteArray) -> Dictionary:
+	return _parse(data, false)
+
+
+func _parse(data: PackedByteArray, keep_program: bool) -> Dictionary:
 	var cursor := _Cursor.new(data)
 	if cursor.remaining < SIGNATURE.size() \
 			or cursor.bytes(SIGNATURE.size()) != PackedByteArray(SIGNATURE):
@@ -15,7 +25,7 @@ func parse(data: PackedByteArray) -> Dictionary:
 	var script := {
 		"ok": true,
 		"signature": "VER-1.00",
-		"unknown_array_1": _read_integers(cursor, "global integer table"),
+		"unknown_array_1": _read_integers(cursor, "global integer table", keep_program),
 		"unknown_array_2": [],
 		"opcodes": [],
 		"constant_strings": [],
@@ -27,12 +37,12 @@ func parse(data: PackedByteArray) -> Dictionary:
 	if not cursor.error.is_empty():
 		return _failure(cursor.error)
 
-	script["unknown_array_2"] = _read_pairs(cursor, "global initialization table")
-	script["opcodes"] = _read_opcodes(cursor, "global instruction stream")
+	script["unknown_array_2"] = _read_pairs(cursor, "global initialization table", keep_program)
+	script["opcodes"] = _read_opcodes(cursor, "global instruction stream", keep_program)
 	script["constant_strings"] = _read_strings(cursor, "global string table")
-	script["variables"] = _read_strings(cursor, "global variable table")
-	script["parameters"] = _read_strings(cursor, "global parameter table")
-	script["unknown_blocks"] = _read_blocks(cursor, "global parameter blocks")
+	script["variables"] = _read_strings(cursor, "global variable table", keep_program)
+	script["parameters"] = _read_strings(cursor, "global parameter table", keep_program)
+	script["unknown_blocks"] = _read_blocks(cursor, "global parameter blocks", keep_program)
 	if not cursor.error.is_empty():
 		return _failure(cursor.error)
 
@@ -49,23 +59,26 @@ func parse(data: PackedByteArray) -> Dictionary:
 			"parameters": [],
 			"unknown_blocks": [],
 		}
-		function["unknown_array_1"] = _read_pairs(cursor, "function metadata")
-		function["opcodes"] = _read_opcodes(cursor, "function instruction stream")
-		function["constant_strings"] = _read_strings(cursor, "function string table")
-		function["local_variables"] = _read_strings(cursor, "function variable table")
-		function["parameters"] = _read_strings(cursor, "function parameter table")
-		function["unknown_blocks"] = _read_blocks(cursor, "function parameter blocks")
+		function["unknown_array_1"] = _read_pairs(cursor, "function metadata", keep_program)
+		function["opcodes"] = _read_opcodes(cursor, "function instruction stream", keep_program)
+		function["constant_strings"] = _read_strings(cursor, "function string table", keep_program)
+		function["local_variables"] = _read_strings(cursor, "function variable table", keep_program)
+		function["parameters"] = _read_strings(cursor, "function parameter table", keep_program)
+		function["unknown_blocks"] = _read_blocks(cursor, "function parameter blocks", keep_program)
 		if not cursor.error.is_empty():
 			return _failure(cursor.error)
-		functions.append(function)
+		if keep_program:
+			functions.append(function)
 
+	if not keep_program:
+		return {"ok": true, "constant_strings": script.constant_strings}
 	script["functions"] = functions
 	return script
 
 
-func _read_integers(cursor: _Cursor, label: String) -> Array[int]:
+func _read_integers(cursor: _Cursor, label: String, keep := true) -> Array[int]:
 	var values: Array[int] = []
-	var count := _read_count(cursor, label, 4)
+	var count := _read_count(cursor, label, 4, not keep)
 	if count < 0:
 		return values
 	for _index in count:
@@ -75,9 +88,9 @@ func _read_integers(cursor: _Cursor, label: String) -> Array[int]:
 	return values
 
 
-func _read_pairs(cursor: _Cursor, label: String) -> Array:
+func _read_pairs(cursor: _Cursor, label: String, keep := true) -> Array:
 	var values: Array = []
-	var count := _read_count(cursor, label, 8)
+	var count := _read_count(cursor, label, 8, not keep)
 	if count < 0:
 		return values
 	for _index in count:
@@ -87,9 +100,9 @@ func _read_pairs(cursor: _Cursor, label: String) -> Array:
 	return values
 
 
-func _read_opcodes(cursor: _Cursor, label: String) -> Array[Dictionary]:
+func _read_opcodes(cursor: _Cursor, label: String, keep := true) -> Array[Dictionary]:
 	var values: Array[Dictionary] = []
-	var count := _read_count(cursor, label, 8)
+	var count := _read_count(cursor, label, 8, not keep)
 	if count < 0:
 		return values
 	for _index in count:
@@ -99,21 +112,23 @@ func _read_opcodes(cursor: _Cursor, label: String) -> Array[Dictionary]:
 	return values
 
 
-func _read_strings(cursor: _Cursor, label: String) -> Array[String]:
+func _read_strings(cursor: _Cursor, label: String, keep := true) -> Array[String]:
 	var values: Array[String] = []
 	var count := _read_count(cursor, label, 1)
 	if count < 0:
 		return values
 	for _index in count:
-		values.append(cursor.c_string())
+		var value := cursor.c_string(keep)
+		if keep:
+			values.append(value)
 		if not cursor.error.is_empty():
 			return []
 	return values
 
 
-func _read_blocks(cursor: _Cursor, label: String) -> Array[PackedByteArray]:
+func _read_blocks(cursor: _Cursor, label: String, keep := true) -> Array[PackedByteArray]:
 	var values: Array[PackedByteArray] = []
-	var count := _read_count(cursor, label, FUNCTION_BLOCK_SIZE)
+	var count := _read_count(cursor, label, FUNCTION_BLOCK_SIZE, not keep)
 	if count < 0:
 		return values
 	for _index in count:
@@ -123,13 +138,16 @@ func _read_blocks(cursor: _Cursor, label: String) -> Array[PackedByteArray]:
 	return values
 
 
-func _read_count(cursor: _Cursor, label: String, minimum_item_bytes: int) -> int:
+func _read_count(cursor: _Cursor, label: String, minimum_item_bytes: int, skip_fixed := false) -> int:
 	var count := cursor.u32()
 	if not cursor.error.is_empty():
 		return -1
 	if count > MAX_COUNT or count > cursor.remaining / minimum_item_bytes:
 		cursor.error = "Invalid count for %s: %d" % [label, count]
 		return -1
+	if skip_fixed:
+		cursor.position += count * minimum_item_bytes
+		return 0
 	return count
 
 
@@ -171,11 +189,11 @@ class _Cursor:
 		position += count
 		return result
 
-	func c_string() -> String:
+	func c_string(keep: bool) -> String:
 		var end := data.find(0, position)
 		if end < 0:
 			error = "Unterminated string in script"
 			return ""
-		var value := data.slice(position, end).get_string_from_utf8()
+		var value := data.slice(position, end).get_string_from_utf8() if keep else ""
 		position = end + 1
 		return value

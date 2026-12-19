@@ -73,9 +73,9 @@ func check_installed_menu() -> bool:
 	if screen == null:
 		fail("Activating CONFIG must open its real scene")
 		return false
-	if screen.get_node("Tabs").modulate.a >= 1.0 or screen.get_node("Title").modulate.a >= 1.0 \
+	if screen.get_node("Tabs").modulate.a != 0.0 or screen.get_node("Title").modulate.a != 0.0 \
 			or screen.get_node("%Backdrop").modulate.a >= 1.0:
-		fail("CONFIG tab and system bars must fade in when created")
+		fail("CONFIG body, tabs and footer start their independent fades")
 		return false
 	if screen.get_node("Tabs").position.x >= 0.0 \
 			or screen.get_node("%Page").position.x != 0.0 \
@@ -414,6 +414,8 @@ func check_installed_menu() -> bool:
 		if confirm.modulate.a != 1.0 or no.position != Vector2(972, 500):
 			fail("The reset dialogue must fade in without moving its artwork")
 			return false
+	if not await confirmation_ready(confirm):
+		return false
 	if not check_checkbox_highlight(confirm.get_node("DoNotShowAgain") as BaseButton):
 		return false
 	if not check_checkbox_highlight(yes) or not check_checkbox_highlight(no):
@@ -500,6 +502,8 @@ func check_installed_menu() -> bool:
 	if not confirm.visible:
 		fail("Title must honor the OTHER tab's return confirmation preference")
 		return false
+	if not await confirmation_ready(confirm):
+		return false
 	send_mouse_button(Vector2(970, 650), MOUSE_BUTTON_RIGHT, true)
 	send_mouse_button(Vector2(970, 650), MOUSE_BUTTON_RIGHT, false)
 	await Signal(confirm, "answered")
@@ -528,9 +532,11 @@ func check_installed_menu() -> bool:
 		return false
 	(reopened.get_node("Exit") as BaseButton).pressed.emit()
 	var quit_confirmation := reopened.get_node("%Confirmation") as Control
+	if not await confirmation_ready(quit_confirmation):
+		return false
 	(quit_confirmation.get_node("Yes") as BaseButton).pressed.emit()
 	await Signal(quit_confirmation, "answered")
-	var farewell := reopened.get_node_or_null("%ExitMessage") as TextureRect
+	var farewell := app.get_node_or_null("GameExit/ExitMessage") as TextureRect
 	if farewell == null or not farewell.visible or farewell.texture == null:
 		fail("Exit with the GAME message enabled must show the original farewell before quitting")
 		return false
@@ -569,6 +575,8 @@ func check_confirmation_after_drag(screen: Control) -> bool:
 	await process_frame
 	# The release that ended the old drag is not a click on YES. The next
 	# complete press/release must work without reopening the dialog.
+	if not await confirmation_ready(confirm):
+		return false
 	send_mouse_button(yes_center, MOUSE_BUTTON_LEFT, true)
 	send_mouse_button(yes_center, MOUSE_BUTTON_LEFT, false)
 	var frames := 0
@@ -606,6 +614,8 @@ func check_confirmation_mouse(screen: Control) -> bool:
 			fail("Opening reset above a choice must focus it without mouse movement: iteration=%d hovered=%s" % [
 				iteration, hovered.get_path() if hovered != null else "none",
 			])
+			return false
+		if not await confirmation_ready(confirm):
 			return false
 		send_mouse_button(point, MOUSE_BUTTON_LEFT, true)
 		send_mouse_button(point, MOUSE_BUTTON_LEFT, false)
@@ -832,6 +842,16 @@ func send_mouse_button(position: Vector2, button: MouseButton, pressed: bool) ->
 func reset_current_tab(screen: Control) -> void:
 	(screen.get_node("Tabs/Row116") as BaseButton).pressed.emit()
 	var confirm := screen.get_node("%Confirmation") as Control
-	if confirm.visible:
+	if confirm.visible and await confirmation_ready(confirm):
 		(confirm.get_node("Yes") as BaseButton).pressed.emit()
 		await Signal(confirm, "answered")
+
+
+func confirmation_ready(dialog: Control) -> bool:
+	var deadline := Time.get_ticks_msec() + 2000
+	while not dialog.call("is_ready_for_input") and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if not dialog.call("is_ready_for_input"):
+		fail("Confirmation did not finish opening")
+		return false
+	return true

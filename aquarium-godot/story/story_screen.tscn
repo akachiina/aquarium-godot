@@ -40,15 +40,6 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 script = ExtResource("5")
 
-[node name="Confirmation" type="Control" parent="."]
-visible = false
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-z_index = 2
-script = ExtResource("4")
-
 [node name="Backlog" type="Control" parent="."]
 visible = false
 layout_mode = 1
@@ -57,3 +48,12 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 z_index = 1
 script = ExtResource("6")
+
+[node name="Confirmation" type="Control" parent="."]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+z_index = 2
+script = ExtResource("4")

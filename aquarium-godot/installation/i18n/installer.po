@@ -145,3 +145,6 @@ msgstr "インストールを完了できませんでした。"
 
 msgid "Could not start the installation."
 msgstr "インストールを開始できませんでした。"
+
+msgid "VLC could not be loaded. Use a build that includes VLC."
+msgstr "VLC が使えません。VLC つきの AQUARIUM Godot で起動してください。"

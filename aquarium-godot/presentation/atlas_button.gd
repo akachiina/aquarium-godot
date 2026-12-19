@@ -21,10 +21,13 @@ var _tick_remainder := 0.0
 var _additive_highlight: Control
 var highlight_opacity := 0.0:
 	set(value):
+		if highlight_opacity == value:
+			return
 		highlight_opacity = value
 		if _additive_highlight != null:
 			_additive_highlight.modulate = Feedback.additive(value)
-		queue_redraw()
+		else:
+			queue_redraw()
 var steady_highlight := false
 var highlight_focus := true:
 	set(value):
@@ -32,6 +35,8 @@ var highlight_focus := true:
 		_animate_highlight()
 var active := false:
 	set(value):
+		if active == value:
+			return
 		active = value
 		if _additive_highlight != null:
 			_additive_highlight.page = _states[0] if active or _states[1] < 0 else _states[1]
@@ -64,7 +69,7 @@ func setup(atlas: Pages, states: Array[int], origin: Vector2) -> bool:
 		var additive := CanvasItemMaterial.new()
 		additive.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 		_additive_highlight.material = additive
-		_additive_highlight.modulate = Color(0, 0, 0, 1)
+		_additive_highlight.modulate = Feedback.additive(highlight_opacity)
 		add_child(_additive_highlight)
 	return true
 

@@ -50,7 +50,7 @@ func knows(snapshot: Dictionary) -> bool:
 
 ## Whether this save was found not to resolve.
 func failed(snapshot: Dictionary) -> bool:
-	return _failed.has(_key(snapshot, "jp")) or _failed.has(_key(snapshot, "en"))
+	return not _failed.is_empty() and (_failed.has(_key(snapshot, "jp")) or _failed.has(_key(snapshot, "en")))
 
 
 func put(snapshot: Dictionary, card: Dictionary) -> void:
@@ -63,7 +63,8 @@ func request(snapshot: Dictionary, language: String) -> bool:
 	var key := _key(snapshot, language)
 	if _failed.has(key):
 		return false
-	if key != _working:
+	if key != _working and not _queue.has(key):
+		# Repainting the same pending card does not need another copy of its snapshot.
 		_queue[key] = [snapshot.duplicate(true), _normal(language)]
 	return true
 
@@ -116,6 +117,8 @@ func keep(snapshots: Array) -> void:
 
 ## Works a card out by replaying the story with scenes of its own, so that a thread may do it.
 static func rebuild(snapshot: Dictionary, language: String) -> Dictionary:
+	if not Runner.opening_scene_of(snapshot).is_empty():
+		return Runner.opening_card(snapshot)
 	var scenes := {}
 	var load_scene := func(wanted: String, name: String) -> Dictionary:
 		if not scenes.has(name):

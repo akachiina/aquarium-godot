@@ -2,6 +2,8 @@ extends BaseButton
 ## The OFF and ON pieces stay aligned in the same 1920×1080 design space.
 
 const Pages := preload("res://presentation/sprite_pages.gd")
+const WhiteMix := preload("res://presentation/white_mix.gdshader")
+const HOVER_TICKS := 60 # 0x19A(100, 0, 40): 100 centiseconds.
 
 var action: String
 
@@ -12,6 +14,10 @@ var _bounds: Rect2
 var _hover_alpha := 0.0
 var _hover_animation: Tween
 var _selected := false
+var _highlight_layer: Node2D
+var _hover_material := ShaderMaterial.new()
+var _hover_tick := 0
+var _hover_remainder := 0.0
 
 
 func setup(pages: Pages, normal: int, action_id: String) -> void:
@@ -25,6 +31,16 @@ func setup(pages: Pages, normal: int, action_id: String) -> void:
 	disabled = true
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	focus_mode = Control.FOCUS_ALL
+
+
+func _ready() -> void:
+	_hover_material.shader = WhiteMix
+	_highlight_layer = Node2D.new()
+	_highlight_layer.name = "Highlight"
+	_highlight_layer.draw.connect(_draw_highlight)
+	_highlight_layer.hide()
+	add_child(_highlight_layer)
+	set_process(false)
 
 
 func set_entry_tick(time: float) -> void:
@@ -43,14 +59,36 @@ func set_selected(selected: bool) -> void:
 	_selected = selected
 	if _hover_animation != null and _hover_animation.is_running():
 		_hover_animation.kill()
+	set_process(selected)
 	if not selected:
 		_set_hover_alpha(0.0)
 		return
-	# The original active ON layer is 204/256 over the OFF pieces.
-	_set_hover_alpha(204.0 / 256.0)
+	# title.bin bank 6 selects mode 2 on the ON pieces, then starts an independent white pulse.
+	_hover_tick = 0
+	_hover_remainder = 0.0
+	_highlight_layer.material = _hover_material
+	_hover_material.set_shader_parameter("white_level", 0.0)
+	_set_hover_alpha(1.0)
+
+
+func _process(delta: float) -> void:
+	_hover_remainder += delta * 60.0
+	var elapsed := floori(_hover_remainder)
+	if elapsed == 0:
+		return
+	_hover_remainder -= elapsed
+	_hover_tick = (_hover_tick + elapsed) % HOVER_TICKS
+	# FUN_006a3930: table at a 16-bit turn, then its signed 10-bit cosine and two fixed-point scales.
+	var turn := floori(_hover_tick * 65536.0 / HOVER_TICKS)
+	var wave := int(cos(TAU * turn / 65536.0) * 1024.0)
+	var range_40 := 102 - ((((wave * 102 + 512) >> 10) + 102) >> 1)
+	var level := (204 * range_40) >> 8 # 80% × (0..40%) in the original 256-based units
+	_hover_material.set_shader_parameter("white_level", level / 255.0)
 
 
 func flash_selection() -> void:
+	set_process(false)
+	_highlight_layer.material = null
 	_set_hover_alpha(1.0)
 	_hover_animation = create_tween()
 	_hover_animation.tween_method(_set_hover_alpha, 1.0, 0.0, 100.0 / 60.0)
@@ -58,12 +96,15 @@ func flash_selection() -> void:
 
 func _set_hover_alpha(alpha: float) -> void:
 	_hover_alpha = alpha
-	queue_redraw()
+	_highlight_layer.visible = alpha > 0.0
+	_highlight_layer.queue_redraw()
 
 
 func _draw() -> void:
 	if _pages == null:
 		return
 	_pages.draw_page(self, _normal, -_bounds.position, 1.0)
-	if _hover_alpha > 0.0:
-		_pages.draw_page(self, _highlight, -_bounds.position, _hover_alpha)
+
+
+func _draw_highlight() -> void:
+	_pages.draw_page(_highlight_layer, _highlight, -_bounds.position, _hover_alpha)

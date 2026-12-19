@@ -1,6 +1,10 @@
 extends RefCounted
 ## One rule for choosing original language assets across every screen.
 
+# The first SelectMenu in both aqu_01_01 and append sends option 1 to the English script.
+const OPENING_CODES := ["jp", "en"]
+const OPENING_LABELS := ["日本語", "English"]
+
 const ImageSource := preload("res://presentation/image_source.gd")
 const ENGLISH_TABLE_DIR := "config-en"
 const BASE_TABLE_DIR := "config"

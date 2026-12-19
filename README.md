@@ -54,17 +54,20 @@ You also need about 4 GB free. That is the space the extracted files take.
 3. Choose the folder that holds your copy (the one with `Aquarium.exe` and the 14 required
    `.pac` files), then press INSTALL. The `Manual/` folder is optional.
 
-After the install, the project runs without the original folder.
+After the install, the project runs without the original folder. The port reads the original
+files but does not run `Aquarium.exe`.
 
 ## Development status
 
-The entire story has been implemented, but testing and improvements are still ongoing.
+The story and additional episode are playable in English and Japanese. Testing and
+improvements are still ongoing.
 
 Development is currently focused on fidelity to the original game, missing features,
 stability and performance.
 
-Linux (x86-64) is the only platform tested so far. The repository also includes godot-vlc
-binaries for Windows (x86-64) and Android (ARM64).
+The port has been tested on Linux (x86-64) and in private Android (ARM64) builds on a
+physical device. Windows (x86-64) video binaries are included, but the game has not been
+tested on Windows. macOS, iOS and Web are not validated.
 
 For those interested in experimenting with macOS, iOS or other unsupported platforms and
 architectures, [godot-vlc](https://github.com/xiSage/godot-vlc) will need to be built and

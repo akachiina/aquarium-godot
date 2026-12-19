@@ -8,16 +8,16 @@ const ADD_MESSAGE := 0x82 # AddMessage(text): more text for the message that is 
 const CAMERA_X := 0x11C
 const CAMERA_Y := 0x11D
 const SELECT_SCREEN := 0x203 # later picture commands work on that plane; 0 is the visible one
+# CVisual::Draw switches on the low word, not independent flags.
+const WARM := 3
 const GRAYSCALE := 4
-## Bits 1 and 2 of a picture's flags (always 3 together with PLAIN_FLAG, in 14 scripted pictures). Their drawing effect
-## is read by name in the engine's drawer and was not traced: the picture is drawn without any. A known gap, not a measurement.
-const VISUAL_UNTRACED_BITS := 3 | 32 | 64 # 32 | 64 come from one call, aqu_03_04's Method_126(746, ... 100 ...), also with GRAYSCALE
-const PLAIN_FLAG := 0x40000 # set on the cliff pictures, which show no difference in the original
+const VISUAL_MODES := [0, WARM, GRAYSCALE, 100] # the authored SetVisual modes; 100 takes the default branch
+const PLAIN_FLAG := 0x40000 # a high-word attribute, with no effect on the color mode
 const LAYER_FLAGS := 1033 # the only combination the opening draws
 const CAPTURE_FLAGS := 10264 # a layer holding a copy of the screen, which is then faded away
 const CAPTURE_ROW := 805
 const MOVIE_FLAGS := {"nmv": [1033], "video": [1033, 1024, 9]} # the combinations the scripts use
-const PICTURE_CUES := ["background", "zoom", "pan", "layer", "icon", "move", "scale", "rotate", "alpha", "sway", "raster", "drift", "mirror",
+const PICTURE_CUES := ["background", "visual_flash", "zoom", "pan", "layer", "icon", "move", "scale", "rotate", "alpha", "sway", "raster", "drift", "mirror",
 	"jitter", "pulse", "wipe", "screen_zoom", "blur", "group", "group_set", "group_fade", "group_remove",
 	"stand", "stand_erase", "stand_move", "stand_scale", "stand_sway", "stand_shake", "stand_wait"]
 ## What a plane other than the viewer's (0) takes: its own pictures, sprites and objects. Camera-like
@@ -29,9 +29,9 @@ const OBJECT_FLAGS := [1 | 8 | 16 | 2048, 8192 | 8 | 16 | 2048, 8 | 1, 1] # the 
 ## movie_info.gd's scan of the installed movies, set by the importer before it converts a story.
 static var movies := {}
 
-# Marks inside a line's text that the port removes without acting on.
+# Remaining fidelity questions about marks the port interprets.
 const TEXT_GAPS := {
-	"@t": "a time in the line's voice: followed for expression changes (@h), not for what else follows",
+	"@t": "voice-directed reveal and expression timing; synchronization at nondefault voice speed is not verified",
 }
 
 # A call is shown (a cue), has no effect for a stated reason, is a noted gap that does not stop the
@@ -67,7 +67,12 @@ const NO_EFFECT := {
 	0x5E: "reads the event number only to mark it as seen",
 	0x5D: "sets the event number 0x5E answers with (FUN_00643650 also keeps two counters of the original that nothing here reads)",
 }
-static var sound_root := "" # the installed game, for the length of the effects
+const Samples := preload("res://presentation/story_sample.gd")
+static var sound_root := "": # cached durations belong to one installation
+	set(value):
+		if sound_root != value:
+			sound_root = value
+			_sound_lengths.clear()
 static var _sound_lengths := {}
 const SET_VISUAL := 0x98
 const BGM_UNLOCKERS := [0x20B, 0x20C, 0x20F] # BGMPlay, BGMFadePlay, BGMSyncCrossFade
@@ -75,8 +80,8 @@ const AUTOSAVE := 0x23 # AutoSave(0): FUN_00655a70 only raises a flag, the frame
 const CANCEL_NEXT_JUMP := 0x93 # CancelNextJump(reason): stops "jump to next choice" here
 const PROGRESS_KINDS := {0x68: "system", 0x6A: "cg", 0x6C: "bgm", 0x70: "event"}
 const GAPS := {
-	0x29: "save title: the port's save cards do not show the original's title",
-	0x99: "resets part of a plane just before a new picture is set; the field is not identified",
+	0x29: "return-to-previous-choice status text (FUN_00655cf0 and FUN_005a8a90); display timing not verified",
+	0x99: "FUN_0065d4e0 clears the selected plane background and fill; the story immediately replaces it, except in replay cleanup not reached by the port",
 	0x1F6: "object group speed (MoveSpeedObjectGroup): no script uses it",
 	0x1FD: "object group rotation link: no script uses it",
 }
@@ -89,12 +94,7 @@ static func sound_frames(name: String) -> int:
 	if sound_root.is_empty():
 		return 0
 	if not _sound_lengths.has(name):
-		var path := sound_root.path_join("se/%s" % name)
-		var stream: AudioStream = null
-		if FileAccess.file_exists(path + ".ogg"):
-			stream = AudioStreamOggVorbis.load_from_file(path + ".ogg")
-		elif FileAccess.file_exists(path + ".wav"):
-			stream = AudioStreamWAV.load_from_file(path + ".wav")
+		var stream := Samples.load_sample(sound_root, name)
 		_sound_lengths[name] = ceili(stream.get_length() * 60.0) if stream != null else 0
 	return _sound_lengths[name]
 
@@ -150,7 +150,9 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 		0x1FB: # id, direction, size, half a swing: the sprites' own shake
 			if _ints(args, [0, 1, 2, 3]):
 				return {"c": "group_set", "id": args[0], "field": "shake", "values": [args[1], args[2], frames(args[3])]}
-		0x1FC: # id, time, draw mode (FUN_00636490; 3 and 6 are not identified and drawn plain), alpha in percent, wait
+		0x1FC: # id, time, draw mode, alpha in percent, wait
+			# The rain's mode 3 uses ordinary texture and group alpha. Mode 6 adds an additive pass;
+			# no story scene uses it.
 			if _ints(args, [0, 1, 2, 3, 4]):
 				return {"c": "group_fade", "id": args[0], "frames": frames(args[1]), "alpha": args[3], "wait": args[4] != 0}
 		0xFF: # BlurZoom(duration, n, zoom, wait), FUN_006430b0 -> FUN_005a1ff0: the screen's afterimage; n = 0 is off
@@ -187,17 +189,20 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 				return {"c": "fade", "to": 100, "frames": frames(args[0]), "wait": args[1] == 0}
 		0xE9: # Flash(duration, intensity %, wait): a white cover that rises to the intensity (FUN_00642940)
 			if _ints(args, [0, 1, 2]):
-				return {"c": "flash", "to": clampi(args[1], 0, 100), "frames": frames(args[0]), "wait": args[2] != 0}
-		# FadeIn (0xAE, FUN_00643b80) and FlashIn (0xB0, FUN_00643c90) take the cover off, whatever its colour: they
-		# write no colour, and each calls its own drawer (FUN_0059e530, FUN_0059e760), whose looks were not compared.
+				return {"c": "filter_flash", "to": clampi(args[1], 0, 100), "frames": frames(args[0]), "wait": args[2] != 0}
+		# CFade uses black for FadeIn (FUN_00643b80) and white for FlashIn (FUN_00643c90).
+		# FlashIn also starts from white without a preceding FlashOut (aqu_01_01:0032).
 		0xAE, 0xB0:
 			if _ints(args, [0, 1]):
-				return {"c": "fade", "to": 0, "frames": frames(args[0]), "wait": args[1] == 0}
-		# MosaicFlashIn/Out (FUN_00645260, FUN_00645350): the same cover coming off or going on, through white, with a
-		# mosaic filter the port does not draw yet (no recording compared). Timing and colour follow FlashIn/FlashOut.
+				var reveal := {"c": "fade", "to": 0, "frames": frames(args[0]), "wait": args[1] == 0}
+				if target == 0xB0:
+					reveal["white"] = true
+				return reveal
+		# MosaicFlashIn (FUN_00645260): reveal the picture from white as its reduced grid returns to full size.
 		0xC5:
 			if _ints(args, [0, 1]):
-				return {"c": "fade", "to": 0, "frames": frames(args[0]), "wait": args[1] == 0, "white": true}
+				return {"c": "mosaic_reveal", "frames": frames(args[0]), "wait": args[1] == 0}
+		# MosaicFlashOut is only in the command tutorial; keep the white cover approximation for it.
 		0xC6:
 			if _ints(args, [0, 1]):
 				return {"c": "flash", "to": 100, "frames": frames(args[0]), "wait": args[1] == 0}
@@ -238,19 +243,26 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 		0xF0:
 			if _ints(args, [0, 1, 2, 3]):
 				return {"c": "shake", "frames": frames(args[0]), "strength": args[2], "period": frames(maxi(args[3], 1))}
-		0x98: # row, draw flags, tint r g b: a new picture, unzoomed at the origin
-			if _ints(args, [0, 1, 2, 3, 4]) and args[0] >= 0 and args[1] & ~(GRAYSCALE | PLAIN_FLAG | VISUAL_UNTRACED_BITS) == 0 \
-					and args.slice(2) == [100, 100, 100]:
-				return {"c": "background", "row": args[0], "x": 0, "y": 0, "zoom": 100,
-					"gray": args[1] & GRAYSCALE != 0}
+		0x98: # row, draw mode and flags, tint r g b: a new picture, unzoomed at the origin
+			if _ints(args, [0, 1, 2, 3, 4]) and args[0] >= 0 and args[1] & ~(PLAIN_FLAG | 0xFFFF) == 0 \
+					and (args[1] & 0xFFFF) in VISUAL_MODES and args.slice(2) == [100, 100, 100]:
+				var mode: int = args[1] & 0xFFFF
+				var background := {"c": "background", "row": args[0], "x": 0, "y": 0, "zoom": 100,
+					"gray": mode in [GRAYSCALE, WARM]}
+				if mode == WARM:
+					background["warm"] = true # native warm luma shader, at the authored strength of 100
+				return background
 		0x9B: # duration, scale x, scale y, centre x, centre y, flag
 			if args.size() == 6 and _ints(args, [0, 1, 2]) and args[0] == 0 and args[1] == args[2]:
 				return {"c": "zoom", "zoom": args[1]}
 		0x17D:
-			# The picture attribute after the flags is 0, or the untraced 3 | PLAIN_FLAG of SetVisual (drawn plain).
-			if _ints(args, [0, 1, 2, 3, 5]) and args[4] == LAYER_FLAGS and args[5] in [0, 3 | PLAIN_FLAG] \
+			# The object renderer uses the same mode selector as SetVisual, after the layer flags.
+			if _ints(args, [0, 1, 2, 3, 5]) and args[4] == LAYER_FLAGS and args[5] in [0, WARM | PLAIN_FLAG] \
 					and args.slice(6) == [100, 100, 100]:
-				return {"c": "layer", "id": args[0], "row": args[1], "x": args[2], "y": args[3]}
+				var layer := {"c": "layer", "id": args[0], "row": args[1], "x": args[2], "y": args[3]}
+				if (args[5] & 0xFFFF) == WARM:
+					layer["warm"] = true
+				return layer
 		0x175: # id, file, page, x, y, flag
 			if args.size() == 6 and args[1] is String and _ints(args, [0, 2]) and _camera(args[3], "x") \
 					and _camera(args[4], "y"):
@@ -381,6 +393,10 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 		0x218:
 			if args.size() == 6 and args[0] is String:
 				var effect := {"c": "sound", "name": str(args[0]).to_lower()}
+				if args[1] is int and args[1] != 100:
+					effect["volume"] = args[1]
+				if args[4] != 0:
+					effect["wait"] = true
 				var length := sound_frames(effect.name)
 				if length > 0:
 					effect["frames"] = length # WaitSE waits for it
@@ -394,17 +410,15 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 		0xA3:
 			if args.is_empty():
 				return {"c": "wait_screen"}
-		# FlashVisual(duration, level, wait) (FUN_0065db70): the picture goes towards white (the level is stored
-		# as level x 256 / 100) over the duration. Approximated by the screen's white cover, which also whitens
-		# what stands in front of the picture.
+			# FlashVisual sets mode 0x20 on the current background, not the whole screen (FUN_0065db70).
 		0x9F:
 			if _ints(args, [0, 1, 2]):
-				return {"c": "flash", "to": clampi(args[1], 0, 100), "frames": frames(args[0]), "wait": args[2] != 0}
-		# VoicePlay(channel, name, flag) (FUN_0065e2c0): a one-shot sound from se/ (the change_view_* calls of the
-		# scene-change screens). Played as an effect: the voice channel and the flag are not distinguished.
+				return {"c": "visual_flash", "to": clampi(args[1], 0, 100), "frames": frames(args[0]), "wait": args[2] != 0}
+	# A one-shot voice uses the character's voice settings even if its sample is in se/.
+		# The story only uses flag 0.
 		0x225:
-			if args.size() == 3 and args[0] is int and args[1] is String and args[2] is int:
-				return {"c": "sound", "name": str(args[1]).to_lower()}
+			if args.size() == 3 and args[0] is int and args[1] is String and args[2] == 0:
+				return {"c": "voice", "name": str(args[1]).to_lower(), "character": args[0]}
 		# CancelAutoMode (FUN_0064ad30) clears the auto flag: the screen leaves auto mode.
 		0x91:
 			return {"c": "cancel_auto"}
@@ -412,8 +426,11 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 		0x92:
 			return {"c": "cancel_skip"}
 		0x21A:
-			if args.size() == 9 and args[0] is int and args[1] is String:
-				return {"c": "loop", "key": args[0], "name": str(args[1]).to_lower()}
+			# SEFadePlay (FUN_006568e0 / CSe constructor): channel, sample, time, target and initial volume.
+			# The shipped scripts use the same default pan, pitch and flags.
+			if _ints(args, [0, 2, 3, 4]) and args.size() == 9 and args[1] is String:
+				return {"c": "loop", "key": args[0], "name": str(args[1]).to_lower(),
+					"frames": frames(args[2]), "volume": args[3], "from": args[4]}
 		0x21B:
 			if _ints(args, [0, 1]):
 				return {"c": "loop_stop", "key": args[0], "frames": frames(args[1])}
@@ -421,12 +438,18 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 			if _ints(args, [0]):
 				return {"c": "loop_stop", "key": args[0], "frames": 0}
 		0x20B:
+			# BGMPlay (FUN_00640aa0) passes the script's level to CBgm separately from the track's level.
 			if _ints(args, [0]):
-				return {"c": "music", "track": args[0]}
-		0x20C: # track, then a fade-in time and levels (FUN_00640c50 keeps them as the track's settings): the track,
-			# started like BGMPlay; the fade-in is not applied (BGMPlay's own volume is not either)
+				var music := {"c": "music", "track": args[0]}
+				if _ints(args, [1]) and args[1] > 0 and args[1] != 100:
+					music["volume"] = args[1]
+				return music
+		# BGMFadePlay: track, duration, target and initial volume (CBgm FUN_006226d0).
+		# The other parameters in these scripts are at their defaults.
+		0x20C:
 			if _ints(args, [0, 1, 2, 3, 4, 5, 6]):
-				return {"c": "music", "track": args[0]}
+				return {"c": "music", "track": args[0], "frames": frames(args[1]),
+					"volume": args[2], "from": args[3]}
 		0x20D:
 			if _ints(args, [0]):
 				return {"c": "music_stop", "frames": frames(args[0])}

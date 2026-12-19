@@ -1,0 +1,7 @@
+{
+  "name": "#AQUARIUM",
+  "start_url": "./index.html",
+  "display": "browser",
+  "categories": ["games"],
+  "icons": [{"src": "./index.icon.png", "type": "image/png"}]
+}

@@ -41,6 +41,43 @@ var _drag_preview_offset: Vector2
 var _pointer_position: Vector2
 
 
+## The original bindings are physical key positions. Programmatic events may have only a keycode.
+static func keyboard_command(event: InputEventKey, settings: Settings, defaults: Array) -> int:
+	var code := event.physical_keycode if event.physical_keycode != 0 else event.keycode
+	for index in KEYBOARD_KEYS.size():
+		if KEYBOARD_KEYS[index] != code:
+			continue
+		var stored: Variant = settings.value("input_5_%d" % index, null)
+		if stored != null:
+			if int(stored) != 0:
+				return int(stored)
+			continue
+		if index < defaults.size():
+			var command := 0
+			var mask := int(defaults[index])
+			while mask > 0:
+				mask >>= 1
+				command += 1
+			if command != 0:
+				return command
+	return 0
+
+
+static func controller_command(button: int, settings: Settings) -> int:
+	var defaults: Array = DEFAULTS[8]
+	return int(settings.value("input_8_%d" % button, defaults[button] if button < defaults.size() else 0))
+
+
+## Keep other assignments out of menus; only SAVE and LOAD also act on the footer.
+static func save_load_command(event: InputEvent, settings: Settings, defaults: Array) -> int:
+	var command := 0
+	if event is InputEventKey and event.pressed and not event.echo:
+		command = keyboard_command(event, settings, defaults)
+	elif event is InputEventJoypadButton and event.pressed and not bool(settings.value("disable_controller", false)):
+		command = controller_command(event.button_index, settings)
+	return command if command in [11, 12] else 0
+
+
 func setup(page: int, settings: Settings, layout: Layout) -> void:
 	_page = page
 	_settings = settings
@@ -154,6 +191,10 @@ func set_input_enabled(enabled: bool) -> void:
 	set_process_input(enabled)
 	for tile: Tile in _slots.get_children() + _palette.get_children():
 		tile.mouse_filter = Control.MOUSE_FILTER_STOP if enabled else Control.MOUSE_FILTER_IGNORE
+
+
+func is_capturing() -> bool:
+	return _capture >= 0
 
 
 func cancel_drag() -> void:

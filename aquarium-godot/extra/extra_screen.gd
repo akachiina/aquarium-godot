@@ -16,6 +16,9 @@ signal closed
 const Catalog := preload("res://extra/extra_catalog.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
+const Gestures := preload("res://story/touch_gestures.gd")
+const Assignments := preload("res://config/assignment_panel.gd")
+const Motion := preload("res://presentation/bar_motion.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const ImageSource := preload("res://presentation/image_source.gd")
 const StoryVisuals := preload("res://story/story_visuals.gd")
@@ -29,6 +32,7 @@ const PulseGlow := preload("res://presentation/pulse_glow.gd")
 const Table := preload("res://config/button_table.gd")
 const Settings := preload("res://config/settings.gd")
 const AtlasButton := preload("res://presentation/atlas_button.gd")
+const SlideshowBar := preload("res://extra/slideshow_bar.gd")
 
 const SCREEN := Vector2(1920, 1080)
 const TABS := ["CG MODE", "MUSIC MODE"]
@@ -45,7 +49,8 @@ const TILE_STEP := Vector2(448, 286.5)
 const WHEEL_ROWS := 1
 const TILE_STEP_SECONDS := 50.0 / 60.0
 const SCROLLBAR_ORIGIN := 1873.0
-const VIEW_FADE := 0.2
+const Stage := preload("res://story/story_stage.gd")
+const VIEW_TICKS := 12 # CExtraMode requests 20 centiseconds.
 const PILL := Vector2(874, 92)
 const PILL_FIRST := Vector2(60, 130.5)
 const PILL_STEP := Vector2(879, 108)
@@ -65,6 +70,11 @@ var _progress: RefCounted
 var _visuals: StoryVisuals
 var _bars := Pages.new()
 var _tab := 0
+var _drawn_tab := 0
+var _entry_ticks := 0
+var _entry_age := 0.0
+var _card_ticks := 1
+var _card_age := 0.0
 var _cursor := 0
 var _cursor_shown := false
 var _top_row := 0
@@ -73,7 +83,14 @@ var _tile_clock := 0.0
 var _tile_step := 0
 ## The CG on screen: {group, entries (the open ones), index}, or {} while the grid shows.
 var _view := {}
-var _view_alpha := 0.0
+var _view_from := {}
+var _view_ticks := 0
+var _view_age := 0.0
+# During a dissolve, apply opacity to the finished picture (including its black matte), not each draw call.
+var _cg_blend: CanvasGroup
+var _cg_layer: Node2D
+var _slide_age := 0.0
+var _slideshow: SlideshowBar
 var _ui := UiSounds.new()
 var _settings: Settings
 var _help := PcHelp.new()
@@ -82,6 +99,12 @@ var _bar_buttons: Array[AtlasButton] = []
 var _mode_buttons: Array[AtlasButton] = []
 var _glow := PulseGlow.new()
 var _leaving := false
+var _touch := Gestures.new()
+var _fingers := {}
+var _touch_from := Vector2.ZERO
+var _multiple := false
+var _drag_pointer := false
+var _touch_cancelled := false
 var _music_cursor := 0
 var _music_cursor_shown := false
 var _bar_art := Pages.new()
@@ -95,6 +118,7 @@ var _player: Player
 static func pictures(root: String, language: String) -> Array:
 	return ["visual/visual_cgmode", "visual/visual_musicmode", "system/extramodebarbutton", "system/cgthumbnail",
 		"system/scrollbar", "system/soundbarbutton", "system/bgmthumbnail_0",
+		"system/slideshowbar", "system/slideshowbarbutton", "system/slider",
 		Localized.image(root, language, "bgmtitle.png"), Localized.image(root, language, "playbgmname.png")]
 
 
@@ -119,9 +143,18 @@ func setup(root: String, language: String, progress: RefCounted, settings: Setti
 	if not rows.get("ok", false) or font == null:
 		return false
 	_ui.setup(root)
-	_help.setup(root, font)
+	_help.setup(root, font, settings)
 	if not _build_buttons(rows.rows):
 		return false
+	_slideshow = SlideshowBar.new()
+	if not _slideshow.setup(root, language, rows.rows, _help, settings, _ui):
+		_slideshow.free()
+		_slideshow = null
+		return false
+	_slideshow.name = "SlideshowBar"
+	_slideshow.close_requested.connect(close_view)
+	_slideshow.step_requested.connect(_step_within_group.bind(true))
+	add_child(_slideshow)
 	return Assets.ui_image("visual/visual_cgmode") != null and Assets.ui_image("system/cgthumbnail") != null
 
 
@@ -151,6 +184,7 @@ func _open_music(root: String, language: String) -> bool:
 
 
 func _ready() -> void:
+	_card_ticks = Motion.ticks(float(_settings.value("menu_animation_speed", 50)))
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_ALL
@@ -161,6 +195,14 @@ func _ready() -> void:
 	for button in _tab_buttons + _bar_buttons + _mode_buttons:
 		add_child(button)
 	add_child(_help)
+	_cg_blend = CanvasGroup.new()
+	_cg_layer = Node2D.new()
+	_cg_blend.z_index = 1
+	_slideshow.z_index = 2
+	_cg_layer.draw.connect(_draw_blend)
+	_cg_blend.add_child(_cg_layer)
+	add_child(_cg_blend)
+	_cg_blend.hide()
 	TabGroup.select(_tab_buttons, _tab)
 	grab_focus()
 
@@ -199,10 +241,40 @@ func _make_button(atlas: Pages, row: Array, origin: Vector2, row_index: int, act
 	return button
 
 
+## CExtraMode first exposes the background through CFade, then starts the menu controls.
+func enter_from_title() -> void:
+	_entry_ticks = _effect_ticks(30)
+	_entry_age = 0.0
+	for button in _tab_buttons + _bar_buttons + _mode_buttons:
+		button.hide()
+	_glow.hide()
+	queue_redraw()
+
+
+func _effect_ticks(frames: int) -> int:
+	var speed := roundi(clampf(float(_settings.value("option_256", 50)), 0.0, 100.0) * 32.0 / 100.0)
+	return maxi(1, Stage.transition_frames(frames, speed))
+
+
 func _process(delta: float) -> void:
 	if _catalog == null:
 		return
-	var chrome := _view.is_empty()
+	if _entry_ticks > 0:
+		_entry_age += delta * 60.0
+		queue_redraw()
+		if _entry_age < _entry_ticks:
+			return
+		_entry_ticks = 0
+		delta = 0.0
+	_advance_view(delta * 60.0)
+	if not _view.is_empty() and _view_ticks == 0:
+		var at := get_local_mouse_position()
+		var frames := minf(delta, 1.0 / 30.0) * 60.0
+		_slideshow.move_panel(at, frames, float(_settings.value("menu_animation_speed", 50)))
+		if _visuals.ready(_picture(_view.entries[_view.index])):
+			_tick_slideshow(frames, _slideshow.interacting(at))
+	_update_cards(delta * 60.0)
+	var chrome := _grid_visible()
 	for button in _tab_buttons + _bar_buttons:
 		button.visible = chrome
 	for index in _mode_buttons.size():
@@ -216,9 +288,9 @@ func _process(delta: float) -> void:
 		_tile_step = step
 		queue_redraw()
 		_glow.queue_redraw()
-	var cursor_on := chrome and ((_tab == 0 and _cursor_shown) or (_tab == 1 and _music_cursor_shown))
+	var cursor_on := chrome and (_cursor_on_grid() if _tab == 0 else _music_cursor_shown)
 	_glow.visible = chrome
-	_glow.update(delta, cursor_on)
+	_glow.update(delta, cursor_on and _drawn_tab == _tab, _card_opacity())
 
 
 # --- state the tests read -------------------------------------------------------------------------
@@ -279,6 +351,11 @@ func _showable(group: int) -> Array:
 func _tile_rect(index: int) -> Rect2:
 	var row := index / COLUMNS - _top_row
 	return Rect2(FIRST_TILE + Vector2((index % COLUMNS) * TILE_STEP.x, row * TILE_STEP.y), TILE)
+
+
+func _cursor_on_grid() -> bool:
+	var row := _cursor / COLUMNS
+	return _cursor_shown and row >= _top_row and row < _top_row + VISIBLE_ROWS
 
 
 func _tile_at(point: Vector2) -> int:
@@ -373,10 +450,31 @@ func _bar_key(event: InputEvent) -> bool:
 
 # --- actions --------------------------------------------------------------------------------------
 
+## The old thumbnails fade away before the other page's thumbnails fade in.
+## CThumbnail advances a linear 0..256 alpha at the menu speed; the player bar is independent.
+func _update_cards(frames: float) -> void:
+	if _drawn_tab == _tab and _card_age >= _card_ticks:
+		return
+	if _drawn_tab != _tab:
+		var outgoing := minf(frames, _card_age)
+		_card_age -= outgoing
+		frames -= outgoing
+		if _card_age <= 0.0:
+			_drawn_tab = _tab
+	if _drawn_tab == _tab:
+		_card_age = minf(_card_age + frames, _card_ticks)
+	queue_redraw()
+
+
+func _card_opacity() -> float:
+	return floorf(floorf(_card_age + 0.0001) * 256.0 / _card_ticks) / 256.0
+
+
 func select_tab(tab: int) -> void:
 	if tab == _tab or tab < 0 or tab >= TABS.size() or not _view.is_empty():
 		return
 	_tab = tab
+	_dragging_bar = false
 	TabGroup.select(_tab_buttons, _tab)
 	_ui.cue("cursor")
 	queue_redraw()
@@ -393,6 +491,8 @@ func move_cursor(step: int) -> void:
 
 
 func scroll(rows_down: int) -> void:
+	if _tab != 0:
+		return
 	_top_row = clampi(_top_row + rows_down, 0, max_top_row())
 	queue_redraw()
 
@@ -408,44 +508,70 @@ func _scroll_to(index: int) -> void:
 ## Opens the group's CGs in full screen; a closed group does nothing.
 func open_group(group: int) -> bool:
 	var entries := _showable(group)
-	if entries.is_empty():
+	if entries.is_empty() or _entry_ticks > 0 or _view_ticks > 0 or not _view.is_empty():
 		return false
 	_view = {"group": group, "entries": entries, "index": 0}
+	_slide_age = 0.0
+	_slideshow.reset()
 	_request_view()
 	_ui.cue("select")
-	_fade_view()
+	_start_view_blend()
 	return true
 
 
-func step_view(direction: int) -> void:
-	if _view.is_empty():
+func step_view(direction: int, blend := true, cue := "select") -> void:
+	if _view.is_empty() or _view_ticks > 0:
 		return
+	_slide_age = 0.0
 	var next: int = _view.index + direction
 	if next < 0:
 		return
 	if next >= _view.entries.size():
-		close_view()
+		close_view(cue)
 		return
+	if blend:
+		_view_from = _picture(_view.entries[_view.index])
 	_view.index = next
 	_request_view()
-	_ui.cue("cursor")
+	if blend:
+		_start_view_blend()
+	if not cue.is_empty():
+		_ui.cue(cue)
 	queue_redraw()
 
 
-func close_view() -> void:
-	if _view.is_empty():
+## The panel's explicit buttons do not close the viewer at the ends of the group.
+func _step_within_group(direction: int, blend: bool) -> void:
+	if not _view.is_empty() and int(_view.index) + direction >= 0 and int(_view.index) + direction < _view.entries.size():
+		step_view(direction, blend, "") # Panel buttons already play their own cue; the wheel is silent.
+
+
+## Native CExtraMode advances on the first 60 Hz tick strictly above the threshold.
+func _tick_slideshow(frames: float, interacting: bool) -> void:
+	var speed := _slideshow.speed()
+	if speed <= 0 or interacting:
 		return
+	_slide_age += frames
+	if floori(_slide_age + 0.0001) > (35 - speed) * 10:
+		step_view(1, true, "")
+
+
+func close_view(cue := "cancel") -> void:
+	if _view.is_empty() or _view_ticks > 0:
+		return
+	_view_from = _picture(_view.entries[_view.index])
 	_view = {}
-	_visuals.let_go()
-	_ui.cue("cancel")
+	_slideshow.reset()
+	_start_view_blend()
+	if not cue.is_empty():
+		_ui.cue(cue)
 	queue_redraw()
 
 
 func leave() -> void:
-	if _leaving:
+	if _leaving or _view_ticks > 0 or _entry_ticks > 0:
 		return
 	_leaving = true
-	_ui.cue("cancel")
 	closed.emit()
 
 
@@ -458,15 +584,113 @@ func _picture(entry: Dictionary) -> Dictionary:
 		"planes": {}, "fade": 0.0}
 
 
-func _fade_view() -> void:
-	_view_alpha = 0.0
-	var tween := create_tween()
-	tween.tween_method(func(value: float) -> void:
-		_view_alpha = value
-		queue_redraw(), 0.0, 1.0, VIEW_FADE)
+func _grid_visible() -> bool:
+	return _view.is_empty() or (_view_ticks > 0 and _view_from.is_empty())
+
+
+func _start_view_blend() -> void:
+	_view_ticks = _effect_ticks(VIEW_TICKS)
+	_view_age = 0.0
+	_cg_blend.show()
+	_cg_layer.queue_redraw()
+	_slideshow.hide()
+	_advance_view(0.0)
+	queue_redraw()
+
+
+func _advance_view(frames: float) -> void:
+	if _view_ticks == 0:
+		return
+	_view_age += frames
+	var tick := floori(_view_age + 0.0001)
+	if tick >= _view_ticks:
+		_view_ticks = 0
+		_view_from = {}
+		_cg_blend.hide()
+		_visuals.let_go(_cg_layer)
+		if _view.is_empty():
+			_visuals.let_go()
+		queue_redraw()
+	else:
+		var amount := floorf(256.0 * tick / _view_ticks) / 256.0
+		_cg_blend.self_modulate.a = 1.0 - amount if _view.is_empty() else amount
+
+
+func _draw_blend() -> void:
+	if _view_ticks > 0:
+		var picture := _view_from if _view.is_empty() else _picture(_view.entries[_view.index])
+		_visuals.draw_picture(_cg_layer, picture, Rect2(Vector2.ZERO, SCREEN))
 
 
 # --- input ----------------------------------------------------------------------------------------
+
+func _back() -> void:
+	if _view.is_empty():
+		leave()
+	else:
+		close_view()
+
+
+## A tap and a two-finger command start alike. Commit the tap on release, so the first
+## finger of Press and Tap cannot open a CG before the assigned right click goes back.
+func _input(event: InputEvent) -> void:
+	var viewport := get_viewport()
+	if _view_ticks > 0 or _entry_ticks > 0:
+		viewport.set_input_as_handled()
+		return
+	if event.device == InputEvent.DEVICE_ID_EMULATION and event is InputEventMouse:
+		viewport.set_input_as_handled()
+		return
+	if not (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		return
+	if event is InputEventScreenTouch and event.pressed:
+		if _fingers.is_empty():
+			_touch_from = event.position
+			_multiple = false
+			_touch_cancelled = false
+		_fingers[event.index] = true
+		_multiple = _multiple or _fingers.size() > 1
+	var slot := _touch.feed(event)
+	if event is InputEventScreenDrag and not _multiple and _fingers.has(event.index):
+		var on_slider := _slideshow.on_slider(_touch_from)
+		var scrollbar := _view.is_empty() and _tab == 0 and _touch_from.x >= SCROLLBAR_ORIGIN - 8 and max_top_row() > 0
+		if not _drag_pointer and (scrollbar or on_slider):
+			_pointer_button(_touch_from, true)
+			_drag_pointer = true
+		if _drag_pointer:
+			var move := InputEventMouseMotion.new()
+			move.position = event.position
+			move.global_position = event.position
+			move.relative = event.relative
+			move.button_mask = MOUSE_BUTTON_MASK_LEFT
+			viewport.push_input(move, true)
+	elif event is InputEventScreenTouch and not event.pressed and _fingers.has(event.index):
+		_fingers.erase(event.index)
+		_touch_cancelled = _touch_cancelled or event.canceled
+		if _fingers.is_empty():
+			if _drag_pointer:
+				_pointer_button(event.position, false)
+				_drag_pointer = false
+			elif not _touch_cancelled:
+				if slot >= 0 and not bool(_settings.value("disable_touch_gestures", false)):
+					var command := int(_settings.value("input_7_%d" % slot, Assignments.DEFAULTS[7][slot]))
+					if command == 25: # Right click on a menu, not the story's remapped mouse action.
+						_back()
+				elif slot < 0 and not _multiple and event.position.distance_to(_touch_from) < Gestures.FLICK_DISTANCE:
+					_pointer_button(_touch_from, true)
+					if is_inside_tree():
+						_pointer_button(event.position, false)
+	viewport.set_input_as_handled()
+
+
+func _pointer_button(at: Vector2, down: bool) -> void:
+	var button := InputEventMouseButton.new()
+	button.button_index = MOUSE_BUTTON_LEFT
+	button.pressed = down
+	button.position = at
+	button.global_position = at
+	get_viewport().push_input(button, true)
+
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
@@ -481,6 +705,10 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		_mouse_button(event)
 		return
+	if InputEvents.is_cancel(event):
+		accept_event()
+		_back()
+		return
 	if not _view.is_empty():
 		_view_key(event)
 		return
@@ -490,9 +718,7 @@ func _gui_input(event: InputEvent) -> void:
 	if _tab == 1 and not event.is_action_pressed("ui_cancel") and _music_key(event):
 		accept_event()
 		return
-	if event.is_action_pressed("ui_cancel"):
-		leave()
-	elif _tab == 0 and event.is_action_pressed("ui_accept"):
+	if _tab == 0 and event.is_action_pressed("ui_accept"):
 		open_group(_cursor)
 	elif event.is_action_pressed("ui_left") and _tab == 0:
 		move_cursor(-1)
@@ -540,35 +766,40 @@ func _shoulder(event: InputEvent, button: int) -> bool:
 
 
 func _view_key(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel"):
-		close_view()
-	elif event.is_action_pressed("ui_accept") or event.is_action_pressed("ui_right") or event.is_action_pressed("ui_down"):
+	if event.is_action_pressed("ui_accept"):
 		step_view(1)
+	elif event.is_action_pressed("ui_right") or event.is_action_pressed("ui_down"):
+		_step_within_group(1, false)
 	elif event.is_action_pressed("ui_left") or event.is_action_pressed("ui_up"):
-		step_view(-1)
+		_step_within_group(-1, false)
 	else:
 		return
 	accept_event()
 
 
 func _mouse_button(event: InputEventMouseButton) -> void:
+	if InputEvents.is_right_click(event):
+		accept_event()
+		_back()
+		return
 	if not _view.is_empty():
-		if InputEvents.is_right_click(event):
-			close_view()
-		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			step_view(-1)
-		elif InputEvents.is_advance(event):
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_step_within_group(-1, false)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_step_within_group(1, false)
+		elif InputEvents.is_advance(event) and not SlideshowBar.STRIP.has_point(event.position):
 			step_view(1)
 		accept_event()
 		return
-	if InputEvents.is_right_click(event):
-		leave()
-	elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+	if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 		scroll(WHEEL_ROWS)
 	elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
 		scroll(-WHEEL_ROWS)
 	elif event.button_index == MOUSE_BUTTON_LEFT:
-		if event.position.x >= SCROLLBAR_ORIGIN - 8.0 and max_top_row() > 0:
+		if _drawn_tab != _tab or _card_age < _card_ticks:
+			accept_event()
+			return
+		if _tab == 0 and event.position.x >= SCROLLBAR_ORIGIN - 8.0 and max_top_row() > 0:
 			_dragging_bar = true
 			_scroll_pointer(event.position.y)
 			return
@@ -593,14 +824,17 @@ func _mouse_button(event: InputEventMouseButton) -> void:
 func _draw() -> void:
 	if _catalog == null:
 		return
-	if not _view.is_empty():
-		_visuals.draw_picture(self, _picture(_view.entries[_view.index]), Rect2(Vector2.ZERO, SCREEN), 1.0)
-		if _view_alpha < 1.0:
-			draw_rect(Rect2(Vector2.ZERO, SCREEN), Color(0, 0, 0, 1.0 - _view_alpha))
+	if not _grid_visible():
+		var picture := _view_from if _view_ticks > 0 else _picture(_view.entries[_view.index])
+		_visuals.draw_picture(self, picture, Rect2(Vector2.ZERO, SCREEN))
 		return
-	var background := Assets.ui_image("visual/visual_cgmode" if _tab == 0 else "visual/visual_musicmode")
+	var background := Assets.ui_image("visual/visual_cgmode" if _drawn_tab == 0 else "visual/visual_musicmode")
+	if _entry_ticks > 0:
+		var level := floorf(floorf(_entry_age) * 256.0 / _entry_ticks) / 256.0
+		draw_texture_rect(background, Rect2(Vector2.ZERO, SCREEN), false, Color(level, level, level))
+		return
 	draw_texture_rect(background, Rect2(Vector2.ZERO, SCREEN), false)
-	if _tab == 0:
+	if _drawn_tab == 0:
 		_draw_grid()
 		_draw_scrollbar()
 	else:
@@ -611,14 +845,15 @@ func _draw() -> void:
 ## A pink pill per track: a closed one is blank, an open one carries its title, the one on the bar is the blue pill.
 func _draw_pills() -> void:
 	var pill := Assets.ui_image("system/bgmthumbnail_0")
+	var opacity := _card_opacity()
 	for index in _catalog.tracks.size():
 		var rect := _pill_rect(index)
-		draw_texture_rect(pill, rect, false)
+		draw_texture_rect(pill, rect, false, Color(1, 1, 1, opacity))
 		if not _catalog.track_open(_progress, index):
 			continue
 		var bgm: int = _catalog.tracks[index].bgm
 		var on_bar: bool = _player.current == index and _player.state != Player.State.STOPPED
-		(_playing_name_art if on_bar else _name_art).draw_page(self, bgm, rect.position + PILL / 2.0, 1.0)
+		(_playing_name_art if on_bar else _name_art).draw_page(self, bgm, rect.position + PILL / 2.0, opacity)
 
 
 func _draw_bar() -> void:
@@ -642,9 +877,9 @@ func time_text() -> String:
 
 ## What the cursor is on, for the pulsing glow: the tile's picture (NO DATA included) or the pill, drawn again.
 func _paint_glow(canvas: Control) -> void:
-	if _catalog == null or not _view.is_empty():
+	if _catalog == null or not _grid_visible():
 		return
-	if _tab == 0 and _cursor_shown:
+	if _tab == 0 and _cursor_on_grid():
 		canvas.draw_texture_rect(_tile_picture(_cursor), _tile_rect(_cursor), false)
 	elif _tab == 1 and _music_cursor_shown:
 		canvas.draw_texture_rect(Assets.ui_image("system/bgmthumbnail_0"), _pill_rect(_music_cursor), false)
@@ -674,7 +909,7 @@ func _draw_grid() -> void:
 	var last := mini((_top_row + VISIBLE_ROWS) * COLUMNS, _catalog.groups.size())
 	for index in range(_top_row * COLUMNS, last):
 		var rect := _tile_rect(index)
-		draw_texture_rect(_tile_picture(index), rect, false)
+		draw_texture_rect(_tile_picture(index), rect, false, Color(1, 1, 1, _card_opacity()))
 
 
 ## Drags the handle: the pointer's height places its centre, so a grab does not jump.

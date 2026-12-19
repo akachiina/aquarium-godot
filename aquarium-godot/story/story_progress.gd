@@ -37,7 +37,7 @@ const READ_ALIGN := {"aqu_02_11": {"en": [111]}}
 var persistent := false
 var developer := false
 var _path := ""
-var _locked := false # a file from a newer version is on disk: it is never overwritten
+var _locked := false # the file on disk must not be overwritten
 var _dirty := false
 var _last_flush := 0
 var _system := {}
@@ -137,6 +137,27 @@ static func shared_ordinal(scene: String, language: String, ordinal: int) -> int
 	return ordinal - shift
 
 
+## Translate a saved beat without renumbering native IDs. An English-only continuation
+## belongs to the preceding Japanese page. Choices and old, untagged saves keep their IDs.
+static func localized_beat(beat: String, source: String, target: String) -> String:
+	if source == target or source not in ["en", "jp"]:
+		return beat
+	var parts := split(beat)
+	if parts.is_empty() or not READ_ALIGN.has(parts[0]):
+		return beat
+	var ordinal: int = parts[1]
+	var shared := shared_ordinal(parts[0], source, ordinal)
+	while shared < 0 and ordinal > 0:
+		ordinal -= 1
+		shared = shared_ordinal(parts[0], source, ordinal)
+	if shared < 0:
+		return beat
+	for extra: int in READ_ALIGN[parts[0]].get(target, []):
+		if extra <= shared:
+			shared += 1
+	return "%s:%04d" % [parts[0], shared]
+
+
 ## A line id ("aqu_01_01:0042") -> [scene, ordinal], or [] for anything that is not a line.
 static func split(line_id: String) -> Array:
 	var cut := line_id.rfind(":")
@@ -188,18 +209,19 @@ func dirty() -> bool:
 ## Writes the file when something changed (a temporary file renamed over it, so a crash leaves the old one).
 ## False when the write failed; true when there was nothing to write.
 func flush() -> bool:
-	if not _dirty or not persistent or _locked:
+	if not _dirty or not persistent:
 		return true
+	if _locked:
+		return false
 	var directory := _path.get_base_dir()
 	DirAccess.make_dir_recursive_absolute(directory)
 	var temporary := "%s.%d.partial" % [_path, OS.get_process_id()]
 	var file := FileAccess.open(temporary, FileAccess.WRITE)
 	if file == null:
 		return false
-	file.store_string(JSON.stringify(_model()))
-	var length := file.get_length()
+	var written := file.store_string(JSON.stringify(_model()))
 	file.close()
-	if length == 0 or DirAccess.rename_absolute(temporary, _path) != OK:
+	if not written or DirAccess.rename_absolute(temporary, _path) != OK:
 		DirAccess.remove_absolute(temporary)
 		return false
 	_dirty = false
@@ -243,18 +265,28 @@ static func _text_keys(table: Dictionary) -> Dictionary:
 func _load() -> void:
 	if not FileAccess.file_exists(_path):
 		return
-	var text := FileAccess.get_file_as_string(_path)
+	var file := FileAccess.open(_path, FileAccess.READ)
+	if file == null:
+		_locked = true
+		push_warning("Progress could not be opened; the existing file is kept unchanged")
+		return
+	var text := file.get_as_text()
+	file.close()
 	var model: Variant = JSON.parse_string(text)
 	if not model is Dictionary or not _whole_number(model.get("version")):
 		_set_aside("unreadable")
 		return
 	if int(model.version) > VERSION:
-		_locked = true # written by a newer build: read what is understood, never write it back
+		_locked = true # written by a newer build: never write it back
 		push_warning("%s is from a newer version (%d): progress is not saved" % [_path, int(model.version)])
 		return
-	for key: Variant in (model.get("system", {}) as Dictionary):
-		if str(key).is_valid_int():
-			_system[str(key).to_int()] = int(model.system[key])
+	var system: Variant = model.get("system", {})
+	if system is Dictionary:
+		for key: Variant in system:
+			if str(key).is_valid_int() and _whole_number(system[key]):
+				_system[str(key).to_int()] = int(system[key])
+	else:
+		_locked = true
 	_take(_cg, model.get("cg"))
 	_take(_bgm, model.get("bgm"))
 	_take(_events, model.get("events"))
@@ -268,6 +300,10 @@ func _load() -> void:
 					if _whole_number(ordinal):
 						ordinals[int(ordinal)] = true
 				_read[str(scene)] = ordinals
+	else:
+		_locked = true
+	if _locked:
+		push_warning("Progress has a damaged section; the existing file is kept unchanged")
 
 
 func _take(table: Dictionary, values: Variant) -> void:
@@ -275,6 +311,8 @@ func _take(table: Dictionary, values: Variant) -> void:
 		for value: Variant in values:
 			if _whole_number(value):
 				table[int(value)] = 1
+	elif values != null:
+		_locked = true
 
 
 static func _whole_number(value: Variant) -> bool:
@@ -283,6 +321,9 @@ static func _whole_number(value: Variant) -> bool:
 
 ## A file that cannot be read is kept under another name instead of being overwritten, and the store starts empty.
 func _set_aside(reason: String) -> void:
-	var aside := "%s.%s-%d" % [_path, reason, Time.get_unix_time_from_system()]
-	DirAccess.rename_absolute(_path, aside)
-	push_warning("Progress file %s; kept as %s" % [reason, aside.get_file()])
+	var aside := "%s.%s-%d-%d" % [_path, reason, Time.get_unix_time_from_system() * 1000, OS.get_process_id()]
+	if FileAccess.file_exists(aside) or DirAccess.rename_absolute(_path, aside) != OK:
+		_locked = true
+		push_warning("Progress file %s; could not move it aside, leaving it unchanged" % reason)
+	else:
+		push_warning("Progress file %s; kept as %s" % [reason, aside.get_file()])

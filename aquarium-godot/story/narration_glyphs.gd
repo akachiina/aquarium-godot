@@ -4,9 +4,16 @@ extends RefCounted
 const Limits := preload("res://presentation/resource_limits.gd")
 const OUTLINE_RADIUS := 2
 const NARRATION_INK := Color(0.12, 0.12, 0.12)
+const GRADIENTS := [Vector2i.ZERO, Vector2i(128, 0), Vector2i(64, -64), Vector2i(0, -128)]
+const WHITE_RGB := Vector3i(255, 255, 255)
 
 var _font: FontFile
+var _face: FontFile
 var _size: Vector2i
+var _weight := 0
+var _gradient := Vector2i.ZERO
+var _outline := OUTLINE_RADIUS
+var _shadow := 0
 var _glyphs := {}
 var _ramps := {} # ink -> the shade of each coverage
 var _used := {} # [ink, codepoint], least recently used first
@@ -14,9 +21,67 @@ var _used := {} # [ink, codepoint], least recently used first
 
 func _init(font: FontFile, height: int) -> void:
 	_font = font
+	_face = font
 	_font.oversampling = 1.0
 	_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 	_size = Vector2i(height, 0)
+
+
+## Keep the glyph cache object the same: lookahead holds it while the player changes the font.
+func set_face(face: FontFile) -> void:
+	var selected := face if face != null else _font
+	if _face == selected:
+		return
+	_face = selected
+	_face.oversampling = 1.0
+	_face.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	_clear_glyphs()
+
+
+## A platform font can cover only one alphabet; ask its own face, not a platform fallback.
+func face_for(character: int, height: int) -> FontFile:
+	if _face != _font and TextServerManager.get_primary_interface().font_get_glyph_index(
+			_face.get_rids()[0], height, character, 0) > 0:
+		return _face
+	return _font
+
+
+## Both the message window and the CONFIG sample use these original style rows.
+func apply_style(settings: Object) -> void:
+	set_weight(clampi(int(settings.value("text_bold", 269)) - 269, 0, 2))
+	set_gradient(int(settings.value("text_gradient", 265)) - 265)
+	set_halo(clampi(int(settings.value("text_outline", 274)) - 272, 0, 2),
+		clampi(int(settings.value("text_shadow", 275)) - 275, 0, 2))
+
+
+## Boldness changes only this cache's glyph masks, not the shared font or its metrics.
+func set_weight(weight: int) -> void:
+	if _weight == weight:
+		return
+	_weight = weight
+	_clear_glyphs()
+
+
+## Top and bottom RGB deltas, in the order of the CONFIG buttons (FUN_0067cc90).
+func set_gradient(choice: int) -> void:
+	var gradient: Vector2i = GRADIENTS[choice] if choice >= 0 and choice < GRADIENTS.size() else Vector2i.ZERO
+	if _gradient == gradient:
+		return
+	_gradient = gradient
+	_clear_glyphs()
+
+
+func set_halo(outline: int, shadow: int) -> void:
+	if _outline == outline and _shadow == shadow:
+		return
+	_outline = outline
+	_shadow = shadow
+	_clear_glyphs()
+
+
+func _clear_glyphs() -> void:
+	_glyphs.clear()
+	_used.clear()
 
 
 ## Whether every glyph of `text` is there to be drawn.
@@ -79,7 +144,7 @@ func _trim() -> void:
 
 func _rasterize(character: int, ink: Color) -> Dictionary:
 	var server := TextServerManager.get_primary_interface()
-	var rid := _font.get_rids()[0]
+	var rid := face_for(character, _size.x).get_rids()[0]
 	var index := server.font_get_glyph_index(rid, _size.x, character, 0)
 	server.font_render_glyph(rid, _size, index)
 	var texture_index := server.font_get_glyph_texture_idx(rid, _size, index)
@@ -87,8 +152,8 @@ func _rasterize(character: int, ink: Color) -> Dictionary:
 		return {}
 	var atlas := server.font_get_texture_image(rid, _size, texture_index)
 	var region := Rect2i(server.font_get_glyph_uv_rect(rid, _size, index))
-	var padding := Vector2i.ONE * OUTLINE_RADIUS
-	var mask_size := region.size + padding * 2
+	var padding := Vector2i.ONE * _outline
+	var mask_size := region.size + padding * 2 + Vector2i(_weight + _shadow, _shadow)
 	var mask := Image.create_empty(mask_size.x, mask_size.y, false, atlas.get_format())
 	mask.blit_rect(atlas, region, padding)
 	var image := _outlined(mask, ink)
@@ -110,30 +175,76 @@ func _outlined(mask: Image, ink: Color) -> Image:
 	cover.resize(width * height)
 	for index in width * height:
 		cover[index] = source[index * 4 + 3]
-	var across := PackedByteArray()
-	across.resize(width * height)
-	for y in height:
-		var row := y * width
-		for x in width:
-			var most := 0
-			for sx in range(maxi(0, x - OUTLINE_RADIUS), mini(width, x + OUTLINE_RADIUS + 1)):
-				most = maxi(most, cover[row + sx])
-			across[row + x] = most
-	var shades := _shades(ink)
+	# FUN_0067cc90 adds one or two copies of the mask shifted right before applying its outline.
+	if _weight > 0:
+		for y in height:
+			var row := y * width
+			for x in range(width - 1, 0, -1): # right to left keeps the unmodified source pixels
+				var coverage := int(cover[row + x])
+				for shift in range(1, mini(x, _weight) + 1):
+					coverage += int(cover[row + x - shift])
+				cover[row + x] = mini(255, coverage)
+	# CONFIG has exactly three outline radii (0, 1, 2). Expand horizontally first, then sample
+	# those rows vertically. Clamping at the padding gives the same max without a range per pixel.
+	var across := cover
+	if _outline > 0:
+		across = PackedByteArray()
+		across.resize(width * height)
+		for y in height:
+			var lo := y * width
+			var hi := lo + width - 1
+			for at in range(lo, hi + 1):
+				var peak := maxi(cover[at], maxi(cover[maxi(lo, at - 1)], cover[mini(hi, at + 1)]))
+				if _outline == 2 and peak != 255:
+					peak = maxi(peak, maxi(cover[maxi(lo, at - 2)], cover[mini(hi, at + 2)]))
+				across[at] = peak
+	var shaded := _gradient != Vector2i.ZERO
+	var shades := PackedByteArray() if shaded else _shades(ink)
+	var top := Vector3i.ZERO
+	var ramp := Vector3i.ZERO
+	if shaded:
+		var rgb := Vector3i(ink.r8, ink.g8, ink.b8)
+		top = (rgb + Vector3i.ONE * _gradient.x).min(WHITE_RGB)
+		ramp = (rgb + Vector3i.ONE * _gradient.y).max(Vector3i.ZERO) - top
 	var painted := PackedByteArray()
 	painted.resize(width * height * 4)
+	var halo := PackedByteArray()
+	if _shadow > 0:
+		halo.resize(width * height)
 	for y in height:
+		# The native colour ramp spans the whole padded bitmap and divides by height, not height - 1.
+		var row_ink := top + ramp * y / height if shaded else top
+		var row := y * width
+		var up := maxi(0, y - 1) * width
+		var down := mini(height - 1, y + 1) * width
+		var far_up := maxi(0, y - 2) * width
+		var far_down := mini(height - 1, y + 2) * width
 		for x in width:
-			var most := 0
-			for sy in range(maxi(0, y - OUTLINE_RADIUS), mini(height, y + OUTLINE_RADIUS + 1)):
-				most = maxi(most, across[sy * width + x])
+			var index := row + x
+			var most := int(across[index])
+			if _outline > 0 and most != 255:
+				most = maxi(most, maxi(across[up + x], across[down + x]))
+				if _outline == 2 and most != 255:
+					most = maxi(most, maxi(across[far_up + x], across[far_down + x]))
+			if _shadow > 0:
+				# Native FUN_0067cc90 unions diagonal copies of the outline, never of the shadow itself.
+				halo[index] = most
+				for shift in range(1, mini(_shadow, mini(x, y)) + 1):
+					most = maxi(most, halo[index - shift * (width + 1)])
 			if most == 0:
 				continue
-			var at := (y * width + x) * 4
-			var shade := cover[y * width + x] * 3
-			painted[at] = shades[shade]
-			painted[at + 1] = shades[shade + 1]
-			painted[at + 2] = shades[shade + 2]
+			var at := index * 4
+			var coverage := int(cover[index])
+			if shaded:
+				var pixel := (WHITE_RGB * (255 - coverage) + row_ink * coverage) / 255
+				painted[at] = pixel.x
+				painted[at + 1] = pixel.y
+				painted[at + 2] = pixel.z
+			else:
+				var shade := coverage * 3
+				painted[at] = shades[shade]
+				painted[at + 1] = shades[shade + 1]
+				painted[at + 2] = shades[shade + 2]
 			painted[at + 3] = most
 	return Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, painted)
 

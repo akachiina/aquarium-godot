@@ -25,8 +25,10 @@ func run() -> void:
 			fail("An empty save menu must not load unrelated story illustrations")
 			return
 	var cards_script: Script = load("res://story/story_save_cards.gd")
-	if cards_script.format_timestamp("2026-12-05T18:32:25") != "2026/12/05 18:32:25":
-		fail("Save cards must display dates with the original separators")
+	var old_card := {"saved_at": 1796520745.0}
+	if cards_script.format_timestamp(old_card) != "2026/12/06 01:32:25" or cards_script.format_timestamp(
+			{"saved_at": old_card.saved_at, "saved_local": "2026-12-05T22:32:25"}) != "2026/12/05 22:32:25":
+		fail("Save cards must display the saved local calendar day; old cards keep their original UTC display")
 		return
 	if installer.is_installed("user://missing"):
 		fail("A missing install must launch setup")
@@ -163,10 +165,13 @@ func run() -> void:
 		if opening_card.position != target_card.position:
 			fail("An opening save card must remain in its final position")
 			return
-		empty_load.set("_opening_ticks", 3.0)
-		if not is_equal_approx(empty_load.call("_card_open_progress", 0), 0.5) \
-				or empty_load.call("_card_open_progress", 3) != 0.0:
-			fail("Save cards must fade smoothly from the top row to the bottom")
+		empty_load.set("_card_speed", 16)
+		empty_load.set("_opening_ticks", 4.0)
+		if empty_load.call("_card_open_progress", 0) != 48.0 / 256.0 \
+				or empty_load.call("_card_open_progress", 2) != 32.0 / 256.0 \
+				or empty_load.call("_card_open_progress", 3) != 16.0 / 256.0 \
+				or empty_load.call("_card_open_progress", 4) != 0.0:
+			fail("Save cards fade in individually on the original integer clock")
 			return
 		var opening_tabs: Control = empty_load.get("_tab_bar")
 		if opening_tabs.position.x >= 0:
@@ -191,15 +196,15 @@ func run() -> void:
 		move_story_pointer(empty_load, Vector2(1188, 1055))
 		await process_frame
 		click_story(empty_load, Vector2(1188, 1055))
-		var status := empty_load.get_node_or_null("Status") as Label
-		if status == null or not status.visible or status.text.is_empty():
+		var status: Variant = empty_load.get("_status")
+		if status == null or not status.visible or status.message.is_empty():
 			fail("SAVE from the title must explain why saving is unavailable: %s %s %s" % [
 				status, status.visible if status != null else false,
-				status.text if status != null else "missing",
+				status.message if status != null else "missing",
 			])
 			return
 		click_story(empty_load, Vector2(150, 165))
-		(empty_load.get("_status") as Label).text = ""
+		status.clear()
 		(empty_load.get("_help") as Label).text = ""
 		send_action("ui_cancel")
 		await menus_left()
@@ -208,14 +213,12 @@ func run() -> void:
 			return
 		second.pressed.emit()
 		var title_config_transition := app.get_node_or_null("SaveMenu") as Control
-		click_story(title_config_transition, Vector2(1388, 1055))
-		await process_frame
-		if not title_config_transition.visible or title_config_transition.modulate.a >= 1.0:
-			fail("The standalone LOAD menu must fade before opening CONFIG")
-			return
-		await create_timer(0.25).timeout
-		if app.get_node_or_null("ConfigScreen") == null:
-			fail("The standalone LOAD menu must open CONFIG after fading")
+		var title_handoff_deadline := Time.get_ticks_msec() + 2000
+		while float(title_config_transition.get("_grid_entry")) < 1.0 and Time.get_ticks_msec() < title_handoff_deadline:
+			await process_frame
+		click_story(title_config_transition, Vector2(1445, 1055))
+		if title_config_transition.visible or app.get_node_or_null("ConfigScreen") == null:
+			fail("Title LOAD must hand the live footer to CONFIG in the same click")
 			return
 		app.call("_close_config")
 		var capture := OS.get_environment("AQUARIUM_TEST_CAPTURE")
@@ -240,16 +243,18 @@ func run() -> void:
 		var story_passed := await check_start_route(app, save_path)
 		if story_passed:
 			story_passed = await check_story_ending(app)
+		var choice_path := save_path.path_join("choices")
 		if story_passed:
+			# The event at the end of the opening can already have an autosave.
+			app.set("_saves", StorySaves.new(choice_path))
 			story_passed = await check_choice(app)
-		for slot in [1, 13]:
-			var path := save_path.path_join("slot%03d.dat" % slot)
-			if FileAccess.file_exists(path):
-				DirAccess.remove_absolute(path)
-		if DirAccess.dir_exists_absolute(save_path):
-			DirAccess.remove_absolute(save_path.path_join("slots.dat"))
-			DirAccess.remove_absolute(save_path.path_join("chosen.dat"))
-			DirAccess.remove_absolute(save_path)
+		for directory: String in [choice_path, save_path]:
+			if DirAccess.dir_exists_absolute(directory):
+				for file: String in ["slot001.dat", "slot013.dat", "slots.dat", "cards.dat", "chosen.dat"]:
+					var path := directory.path_join(file)
+					if FileAccess.file_exists(path):
+						DirAccess.remove_absolute(path)
+				DirAccess.remove_absolute(directory)
 		if not story_passed:
 			return
 	elif not app.has_node("InstallScreen"):
@@ -291,8 +296,8 @@ func check_config_preserves_title(app: Control, video: Control) -> bool:
 	(app.get_node("ConfigScreen/Back") as BaseButton).pressed.emit()
 	await create_timer(0.04).timeout
 	var closing := app.get_node_or_null("ConfigScreen") as Control
-	if closing == null or closing.modulate.a >= 1.0:
-		fail("Leaving CONFIG must fade its background before removing it")
+	if closing == null or closing.get_node("%Backdrop").modulate.a >= 1.0 or closing.modulate.a != 1.0:
+		fail("Leaving CONFIG fades its background independently before removing it")
 		return false
 	await create_timer(0.6).timeout
 	if app.has_node("ConfigScreen") or app.get_node("TitleScreen") != title:
@@ -315,6 +320,24 @@ func menus_left() -> void:
 			or root.find_children("*", "Control", true, false).any(
 				func(node: Node) -> bool: return node.has_method("fade_out") and node.get("_closing") == true)):
 		await process_frame
+
+
+## History accepts BACK only after its entry; it keeps the story covered until its exit ends.
+func dismiss_backlog(backlog: Control) -> bool:
+	var deadline := Time.get_ticks_msec() + 2000
+	while not backlog.call("is_ready_for_input") and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if not backlog.call("is_ready_for_input"):
+		fail("Backlog never finished its entry")
+		return false
+	send_action("ui_cancel")
+	deadline = Time.get_ticks_msec() + 2000
+	while backlog.visible and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if backlog.visible:
+		fail("Backlog never finished its exit")
+		return false
+	return true
 
 
 func accept_event() -> InputEventAction:
@@ -483,8 +506,8 @@ func check_choice(app: Control) -> bool:
 	if not backlog.visible:
 		fail("The backlog opens over the menu")
 		return false
-	send_action("ui_cancel")
-	await menus_left()
+	if not await dismiss_backlog(backlog):
+		return false
 	await process_frame
 
 	# Keys and controller, the port's own addition: they move the same light the pointer does.
@@ -506,8 +529,8 @@ func check_choice(app: Control) -> bool:
 	if not backlog.visible:
 		fail("Up past the first option opens the backlog")
 		return false
-	send_action("ui_cancel")
-	await menus_left()
+	if not await dismiss_backlog(backlog):
+		return false
 	await process_frame
 	send_action("ui_down")
 	send_action("ui_down")
@@ -556,8 +579,8 @@ func check_choice(app: Control) -> bool:
 	if rows[asked].get("chosen") != 1 or rows[asked].options.size() != 2:
 		fail("The backlog lists the menu before the line it led to")
 		return false
-	send_action("ui_cancel")
-	await menus_left()
+	if not await dismiss_backlog(backlog):
+		return false
 	await process_frame
 	if not story.call("restore", at_menu) or not menu.visible:
 		fail("A save made at the menu opens at the menu")
@@ -578,8 +601,12 @@ func check_choice(app: Control) -> bool:
 	var returning := Time.get_ticks_msec() + 5000
 	while app.get("_screen") == story and Time.get_ticks_msec() < returning:
 		await process_frame
-	if app.get("_screen") == story: # (the story is freed when the title replaces it)
-		fail("The script's end must lead to the title without a question")
+	if app.get("_screen") == story or app.get("_screen").name != "BootScreen":
+		fail("The script's end must run the publisher entrance without a question")
+		return false
+	app.get("_screen")._skip()
+	if app.get_node_or_null("TitleScreen") == null:
+		fail("Skipping the publisher after an ending goes to the title")
 		return false
 	return true
 
@@ -598,10 +625,23 @@ func wait_for_menu(story: Control, menu: Control) -> bool:
 func check_start_route(app: Control, save_path: String) -> bool:
 	var japanese := "--story-jp" in OS.get_cmdline_user_args()
 	app.get("_settings").set_value("ui_language", "jp" if japanese else "en")
-	app.get("_settings").set_value("text_speed", 50)
+	# The pixel oracle below measures story typography, not the asynchronous opening autosave.
+	# story_opening_language.gd checks the real autosave/notification; check_choice also enables it below.
+	app.get("_settings").set_values({"text_speed": 50, "option_205": 206, "autosave_at_events": 0})
 	var title := app.get_node("TitleScreen") as Control
 	(title.get_node("Buttons/Start") as BaseButton).pressed.emit()
-	var deadline := Time.get_ticks_msec() + 3000
+	var deadline := Time.get_ticks_msec() + 4500
+	while not app.has_node("OpeningLanguage/OpeningLanguageChoice") and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if not app.has_node("OpeningLanguage/OpeningLanguageChoice"):
+		fail("START must first show the script language choice")
+		return false
+	var opening_menu := app.get_node("OpeningLanguage/OpeningLanguageChoice")
+	while opening_menu.call("is_entering"):
+		await process_frame
+	send_action("ui_up" if japanese else "ui_down")
+	send_action("ui_accept")
+	deadline = Time.get_ticks_msec() + 3000
 	while not app.has_node("StoryScreen") and Time.get_ticks_msec() < deadline:
 		await process_frame
 	var story := app.get_node_or_null("StoryScreen") as Control
@@ -714,27 +754,28 @@ func check_start_route(app: Control, save_path: String) -> bool:
 	if not embedded_help.visible:
 		fail("The SAVE menu footer must show its tooltip before opening CONFIG")
 		return false
-	embedded_menu.emit_signal("system_requested", 2)
-	await process_frame
-	if not embedded_menu.visible or embedded_menu.modulate.a >= 1.0:
-		fail("SAVE must fade out smoothly before CONFIG opens")
-		return false
-	if app.get_node_or_null("ConfigScreen") != null:
-		fail("CONFIG must not appear before SAVE finishes fading")
-		return false
-	await create_timer(0.25).timeout
+	var outgoing_wallpaper: Texture2D = embedded_menu.call("wallpaper")
+	click_story(embedded_menu, Vector2(1445, 1055))
 	var from_save_config := app.get_node_or_null("ConfigScreen")
-	if from_save_config == null or embedded_help.is_visible_in_tree():
-		fail("Opening CONFIG from SAVE must hide the underlying menu tooltip")
+	if from_save_config == null or embedded_menu.visible or embedded_help.is_visible_in_tree():
+		fail("The SAVE footer hands off immediately, without leaving its menu or tooltip active")
+		return false
+	var previous_wallpaper := from_save_config.get_node_or_null("PreviousWallpaper") as TextureRect
+	if previous_wallpaper == null or previous_wallpaper.texture != outgoing_wallpaper:
+		fail("CONFIG must transition over the old SAVE wallpaper")
 		return false
 	if (from_save_config.get_node("Config") as Control).modulate.a != 1.0 \
 			or (from_save_config.get_node("Config") as Control).position.y != 1034.0:
 		fail("CONFIG must keep already-visible footer buttons in place")
 		return false
 	var config_instance_id := from_save_config.get_instance_id()
-	app.call("_close_config")
-	embedded_menu.call("_close")
-	await menus_left()
+	send_action("ui_cancel")
+	var config_back_deadline := Time.get_ticks_msec() + 2000
+	while app.has_node("ConfigScreen") and Time.get_ticks_msec() < config_back_deadline:
+		await process_frame
+	if app.has_node("ConfigScreen") or embedded_menu.visible or not story.is_processing_input():
+		fail("Back from CONFIG restores story input without the former SAVE menu")
+		return false
 	var panels := story.get_node("Panels")
 	move_story_pointer(story, Vector2(1640, 1048))
 	if not await wait_for_panel(panels, "_control_progress"):
@@ -852,9 +893,11 @@ func check_start_route(app: Control, save_path: String) -> bool:
 			if not is_instance_valid(prompt) or not prompt.is_visible_in_tree():
 				fail("TITLE from SAVE must ask before leaving an active story")
 				return false
+			if not await confirmation_ready(prompt):
+				return false
 			send_action("ui_cancel")
-			await menus_left()
 			await prompt.answered
+			await menus_left()
 			if not menu.visible or story.call("current_text") != emilie:
 				fail("Dismissing the TITLE confirmation must keep SAVE and the current story")
 				return false
@@ -876,9 +919,11 @@ func check_start_route(app: Control, save_path: String) -> bool:
 			if actual_art.atlas != move_art.atlas:
 				fail("MOVE must display the original Move save data artwork, not Quicksave")
 				return false
+			if not await confirmation_ready(prompt):
+				return false
 			send_action("ui_cancel")
-			await menus_left()
 			await prompt.answered
+			await menus_left()
 			if not app.get("_saves").peek(2).is_empty() or app.get("_saves").peek(3).is_empty():
 				fail("Canceling MOVE must leave both slots unchanged")
 				return false
@@ -890,9 +935,11 @@ func check_start_route(app: Control, save_path: String) -> bool:
 			if not prompt.visible or actual_art.atlas != delete_art.atlas:
 				fail("DELETE must show the original Delete save data artwork")
 				return false
+			if not await confirmation_ready(prompt):
+				return false
 			send_action("ui_cancel")
-			await menus_left()
 			await prompt.answered
+			await menus_left()
 			menu.set("_operation", 2)
 			menu.call("_activate_slot", 3)
 			var editor := menu.get_node_or_null("SlotComment") as TextEdit
@@ -1036,8 +1083,17 @@ func check_start_route(app: Control, save_path: String) -> bool:
 	if story.get_node("SaveMenu").visible or story.call("current_text") != next_beat:
 		fail("Loading a locked slot must still resume its saved story beat")
 		return false
-	click_story(story, Vector2(1776, 1060))
-	await process_frame
+	# Loading closes the rails. Wait until TITLE is reachable by the pointer again.
+	var title_point := Vector2(1776, 1060)
+	move_story_pointer(story, title_point)
+	if not await wait_for_panel(panels, "_control_progress"):
+		return false
+	click_story(story, title_point)
+	var returning := Time.get_ticks_msec() + 4000
+	while app.get("_screen") == story and Time.get_ticks_msec() < returning:
+		await process_frame
+	if app.get("_screen").name == "BootScreen":
+		app.get("_screen")._skip()
 	var resumed_title := app.get_node_or_null("TitleScreen")
 	if resumed_title == null:
 		fail("The Control Panel's TITLE button must return to the title")
@@ -1080,6 +1136,8 @@ func check_start_route(app: Control, save_path: String) -> bool:
 		fail("Choosing a filled slot must wait for the original confirmation")
 		return false
 	var yes := confirmation.get_node("Yes") as BaseButton
+	if not await confirmation_ready(confirmation):
+		return false
 	click_story(title_load, yes.get_rect().get_center())
 	await confirmation.answered
 	await process_frame
@@ -1114,16 +1172,17 @@ func check_start_route(app: Control, save_path: String) -> bool:
 	app.call("_close_config")
 	var after_language: Dictionary = resumed_story.call("snapshot")
 	if after_language.beat != before_language.beat \
-			or resumed_story.call("current_speaker") != ("Theo" if japanese else "テオ"):
-		fail("Changing CONFIG language must translate the active beat without resetting START")
+			or resumed_story.call("current_speaker") != ("テオ" if japanese else "Theo") \
+			or resumed_story.call("save_menu_assets").language != ("en" if japanese else "jp"):
+		fail("Changing CONFIG language must update the interface without changing the active script")
 		return false
 	send_action("ui_up")
 	var backlog := resumed_story.get_node_or_null("Backlog")
 	if backlog == null or not backlog.visible:
 		fail("Up must open the original backlog over the current story beat")
 		return false
-	send_action("ui_cancel")
-	await menus_left()
+	if not await dismiss_backlog(backlog):
+		return false
 	if backlog.visible or resumed_story.call("snapshot").beat != before_language.beat:
 		fail("Closing backlog must preserve the active story beat")
 		return false
@@ -1143,6 +1202,12 @@ func check_start_route(app: Control, save_path: String) -> bool:
 	sleep.text_complete = true
 	if not resumed_story.call("restore", sleep):
 		fail("The opening must reach Theo falling asleep")
+		return false
+	deadline = Time.get_ticks_msec() + 5000
+	while resumed_story.get("waiting") and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if resumed_story.get("waiting"):
+		fail("The restored dream did not finish loading")
 		return false
 	send_action("ui_accept")
 	await settle(resumed_story, accept_event())
@@ -1260,3 +1325,13 @@ func check_opening_frame(app: Control, line_count: int, partial := false, englis
 func fail(message: String) -> void:
 	push_error(message)
 	quit(1)
+
+
+func confirmation_ready(dialog: Control) -> bool:
+	var deadline := Time.get_ticks_msec() + 2000
+	while not dialog.call("is_ready_for_input") and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if not dialog.call("is_ready_for_input"):
+		fail("Confirmation did not finish opening")
+		return false
+	return true

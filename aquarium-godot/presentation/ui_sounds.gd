@@ -4,7 +4,7 @@ extends AudioStreamPlayer
 
 const NAMES := {
 	"cursor": "systemse_cursor.ogg", "select": "systemse_select.ogg", "cancel": "systemse_cancel.ogg",
-	"fail": "systemse_fail.ogg", "menu": "systemse_menu.ogg",
+	"fail": "systemse_fail.ogg", "menu": "systemse_menu.ogg", "save": "systemse_save.ogg",
 }
 
 var _streams := {}
@@ -24,6 +24,17 @@ static func load_streams(root: String) -> Dictionary:
 		if FileAccess.file_exists(file):
 			streams[name] = AudioStreamOggVorbis.load_from_file(file)
 	return streams
+
+
+## Native SAVE/LOAD system voice; an accepted action replaces the current line.
+static func play_save_load_voice(player: AudioStreamPlayer, root: String, enabled: bool, save: bool) -> void:
+	player.stop()
+	if not enabled:
+		return
+	var path := root.path_join("system/02071.ogg" if save else "system/02072.ogg")
+	player.stream = AudioStreamOggVorbis.load_from_file(path) if FileAccess.file_exists(path) else null
+	if player.stream != null:
+		player.play()
 
 
 func setup(root: String) -> void:

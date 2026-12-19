@@ -6,10 +6,14 @@ extends RefCounted
 ## `build` is a Callable returning an Image (null when it cannot). It runs on a worker thread: it may
 ## read files and work on Images, nothing else.
 
+const PerfCapture := preload("res://diagnostics/performance_capture.gd")
+const WorkingSet := preload("res://presentation/image_working_set.gd")
 const ALONE := 2 # references to a texture only the cache holds: its entry and the one asking
 
 var misses := 0 ## pictures that had to be built while the main thread waited
 var budget: int
+
+var working_images := WorkingSet.new() # decoded standing pages shared with their expression mixer
 
 var _workers: int
 var _kept := {} # key -> {texture, bytes}, least recently used first
@@ -20,16 +24,18 @@ var _running := {} # key -> {task, priority, result}
 var _ready := {} # key -> {image, priority}, built but not uploaded
 var _pinned := {}
 var _failed := {}
+var _pumped_frame := -1
 
 
 ## Applies a new budget at once.
 func set_budget(budget_bytes: int) -> void:
 	budget = budget_bytes
+	working_images.set_limit(mini(64 * 1048576, budget_bytes >> 2))
 	_trim()
 
 
 func _init(budget_bytes: int, workers := 0) -> void:
-	budget = budget_bytes
+	set_budget(budget_bytes)
 	# One core is left to the frame.
 	_workers = workers if workers > 0 else clampi(OS.get_processor_count() - 1, 1, 6)
 
@@ -47,6 +53,21 @@ func request(key: String, build: Callable, priority := 0) -> void:
 		_ready[key].priority = mini(_ready[key].priority, priority)
 	elif not _failed.has(key):
 		_queue[key] = {"build": build, "priority": priority}
+
+
+## A superseded demand must not stay ahead of a new one. Builds already
+## running finish without a join here, but cannot keep their old priority.
+func release_urgency(key: String, priority: int, keep_speculative: bool) -> void:
+	var stages := [_queue, _ready, _running]
+	for i in stages.size():
+		var entries: Dictionary = stages[i]
+		if not entries.has(key) or entries[key].priority != priority:
+			continue
+		if not keep_speculative and i < 2:
+			entries.erase(key)
+		else:
+			entries[key].priority = 0
+		return
 
 
 func texture(key: String) -> Texture2D:
@@ -75,11 +96,23 @@ func load_now(key: String, build: Callable) -> Texture2D:
 	if _running.has(key):
 		_collect(key)
 	if not _ready.has(key):
+		var started := Time.get_ticks_usec() if PerfCapture.current != null else -1
 		_ready[key] = {"image": build.call(), "priority": 0}
+		if started >= 0:
+			PerfCapture.current.span(&"sync_image_build", Time.get_ticks_usec() - started)
 	_upload(key)
 	var built := texture(key)
 	_trim(key) # even one that does not fit is handed over, and counted while the caller holds it
 	return built
+
+
+## The story, a menu, and its thumbnails can all ask for progress in the same frame.
+func pump_frame(budget_usec := 4000) -> void:
+	var frame := Engine.get_process_frames()
+	if frame == _pumped_frame:
+		return
+	_pumped_frame = frame
+	pump(budget_usec)
 
 
 ## Once a frame: starts waiting requests, takes finished ones and uploads them for up to
@@ -88,15 +121,19 @@ func pump(budget_usec := 4000) -> void:
 	for key: String in _running.keys():
 		if WorkerThreadPool.is_task_completed(_running[key].task):
 			_collect(key)
-	var start := Time.get_ticks_usec()
-	for key: String in _by_priority(_ready):
-		_upload(key)
-		if Time.get_ticks_usec() - start >= budget_usec:
-			break
-	for key: String in _by_priority(_queue):
-		if _running.size() >= _workers:
-			break
-		_start(key)
+	if not _ready.is_empty():
+		var start := Time.get_ticks_usec()
+		for key: String in _by_priority(_ready):
+			_upload(key)
+			if Time.get_ticks_usec() - start >= budget_usec:
+				break
+	# While all workers are occupied, the queue can still receive priority changes; sort only
+	# when a worker can actually consume it. This also avoids idle-frame sort allocations.
+	if not _queue.is_empty() and _running.size() < _workers:
+		for key: String in _by_priority(_queue):
+			_start(key)
+			if _running.size() >= _workers:
+				break
 	_trim()
 
 
@@ -142,6 +179,15 @@ func bytes() -> int:
 	return total
 
 
+## Aggregate counters for the optional performance recorder. No paths, texture reads or waits.
+func diagnostics() -> Dictionary:
+	return {"cache_budget_bytes": budget, "cache_estimated_texture_bytes": bytes(),
+		"cache_working_image_bytes": working_images.bytes(),
+		"cache_retained": _kept.size(), "cache_queued": _queue.size(),
+		"cache_building": _running.size(), "cache_ready_to_upload": _ready.size(),
+		"cache_sync_misses": misses}
+
+
 ## Waits for the builds under way and drops everything.
 func shutdown() -> void:
 	_queue.clear()
@@ -154,6 +200,8 @@ func shutdown() -> void:
 	_failed.clear()
 	_dropped.clear()
 	_bytes = 0
+	_pumped_frame = -1
+	working_images.clear()
 
 
 func _start(key: String) -> void:
@@ -162,13 +210,26 @@ func _start(key: String) -> void:
 	# The worker only writes into its own dictionary, read after the task is waited for.
 	var result := {}
 	var build: Callable = request_.build
-	var task := WorkerThreadPool.add_task(func() -> void: result.image = build.call())
+	var task: int
+	if PerfCapture.current == null:
+		task = WorkerThreadPool.add_task(func() -> void: result.image = build.call())
+	else:
+		task = WorkerThreadPool.add_task(func() -> void:
+			var start := Time.get_ticks_usec()
+			result.image = build.call()
+			result.worker_start = start
+			result.worker_end = Time.get_ticks_usec())
 	_running[key] = {"task": task, "priority": request_.priority, "result": result}
 
 
 func _collect(key: String) -> void:
 	var job: Dictionary = _running[key]
+	var started := Time.get_ticks_usec() if PerfCapture.current != null else -1
 	WorkerThreadPool.wait_for_task_completion(job.task)
+	if started >= 0:
+		PerfCapture.current.span(&"worker_join", Time.get_ticks_usec() - started)
+		if job.result.has("worker_start"):
+			PerfCapture.current.worker_completed(job.result.worker_start, job.result.worker_end)
 	_running.erase(key)
 	_ready[key] = {"image": job.result.get("image"), "priority": job.priority}
 
@@ -180,8 +241,11 @@ func _upload(key: String) -> void:
 		_failed[key] = true
 		push_warning("Picture could not be built: " + key)
 		return
-	var size := image.get_data().size()
+	var started := Time.get_ticks_usec() if PerfCapture.current != null else -1
+	var size := image.get_data_size()
 	_kept[key] = {"texture": ImageTexture.create_from_image(image), "bytes": size}
+	if started >= 0:
+		PerfCapture.current.span(&"texture_upload_call", Time.get_ticks_usec() - started)
 	_bytes += size
 
 

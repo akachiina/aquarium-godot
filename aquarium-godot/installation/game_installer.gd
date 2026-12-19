@@ -32,6 +32,17 @@ var _control: Object
 var _progress := Callable()
 
 
+## Android's native picker returns a tree URI. Godot resolves its fragment relative to that tree.
+static func source_file(folder: String, filename: String) -> String:
+	if folder.begins_with("content://"):
+		var fragment := folder.find("#")
+		if fragment < 0:
+			return folder + "#" + filename
+		if fragment == folder.length() - 1:
+			return folder + filename
+	return folder.path_join(filename)
+
+
 static func is_installed(target: String) -> bool:
 	var marker := target.path_join("manifest.json")
 	if not FileAccess.file_exists(marker):
@@ -62,29 +73,31 @@ func install(source: String, target: String, progress: Callable = Callable(), re
 	if not repair and is_installed(target):
 		return ""
 	_tell("check", "", 0.0, "Checking the original files…")
-	if not FileAccess.file_exists(source.path_join("Aquarium.exe")):
+	if not FileAccess.file_exists(source_file(source, "Aquarium.exe")):
 		return _fail("source", "", "Select the folder that contains Aquarium.exe and the PAC files.")
 
 	var archives := {}
 	var required_bytes := 50 * 1024 * 1024 # Reserve for the generated title catalog and story data.
 	var work_bytes := 0
 	for pack: String in ORDER:
-		var path := source.path_join(pack + ".pac")
+		var filename := pack + ".pac"
+		var path := source_file(source, filename)
 		if not FileAccess.file_exists(path):
-			return _fail("missing", path.get_file(), "Missing original file: " + path.get_file())
+			return _fail("missing", filename, "Missing original file: " + filename)
 		var file := FileAccess.open(path, FileAccess.READ)
 		if file == null:
-			return _fail("open", path.get_file(), "Could not open " + path.get_file())
+			return _fail("open", filename, "Could not open " + filename)
 		var entries := Archive.read_index(file)
 		if entries.is_empty():
-			return _fail("corrupt", path.get_file(), "Incompatible or corrupted PAC: " + path.get_file())
+			return _fail("corrupt", filename, "Incompatible or corrupted PAC: " + filename)
 		var fingerprint := "%d:%d" % [file.get_length(), FileAccess.get_modified_time(path)]
 		var destination := target.path_join(pack.to_lower())
 		var pending := entries.any(func(entry: Dictionary) -> bool:
 			return not _file_has_size(destination.path_join(entry.name), entry.unpacked_size)
 		)
 		var receipt := target.path_join(".installed/" + pack)
-		var reusable := FileAccess.file_exists(receipt) and \
+		# A corrupt title texture can still have the expected size.
+		var reusable := not (repair and pack == "System") and FileAccess.file_exists(receipt) and \
 			FileAccess.get_file_as_string(receipt) == fingerprint and not pending
 		var sizes := {}
 		var bytes := 0
@@ -102,6 +115,10 @@ func install(source: String, target: String, progress: Callable = Callable(), re
 	if storage.get_space_left() < required_bytes:
 		return _fail("space", "%d" % required_bytes, "Not enough free space to extract the game.")
 
+	var marker := target.path_join("manifest.json")
+	if FileAccess.file_exists(marker) and DirAccess.remove_absolute(marker) != OK:
+		return _fail("write", marker.get_file(), "Could not reset the installation marker.")
+
 	var done_bytes := 0
 	for pack: String in ORDER:
 		var archive: Dictionary = archives[pack]
@@ -111,6 +128,8 @@ func install(source: String, target: String, progress: Callable = Callable(), re
 		if archive.reuse:
 			_mark_ready(pack)
 			continue
+		if FileAccess.file_exists(archive.receipt) and DirAccess.remove_absolute(archive.receipt) != OK:
+			return _fail("write", pack, "Could not reset the receipt for " + pack + ".pac.")
 		var output := target.path_join(pack.to_lower())
 		_remove_partials(output)
 		var base := done_bytes
@@ -152,7 +171,7 @@ func install(source: String, target: String, progress: Callable = Callable(), re
 	if not opening.is_empty():
 		return _fail("story", str(opening[0].error), "Could not prepare the story: " + str(opening[0].error))
 	_tell("finish", "", EXTRACT_SHARE + TITLE_SHARE + STORY_SHARE, "Finishing…")
-	if not _write_receipt(target.path_join("manifest.json"), JSON.stringify({"version": VERSION})):
+	if not _write_receipt(marker, JSON.stringify({"version": VERSION})):
 		return _fail("finish", "", "Could not finish the installation.")
 	return ""
 

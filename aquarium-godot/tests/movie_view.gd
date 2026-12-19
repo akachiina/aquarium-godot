@@ -57,7 +57,6 @@ func _run(game: String, viewport: SubViewport) -> void:
 		_picture = {"background": null, "layers": {10: _layer("move_1a.nmv", "nmv", 960, 540, 200, 82, age)}, "stands": {},
 			"fade": 0.0, "offsets": {}}
 		var shot := await _grab(viewport)
-		shot.save_png("/tmp/claude-1000/s/473823806109/scratchpad/shot_%d.png" % int(age))
 		var wanted := reader.frame_image_top_down(reader.frame_at(age * 1000.0 / 60.0))
 		wanted.resize(1920, 1080, Image.INTERPOLATE_BILINEAR)
 		var sum := 0.0
@@ -138,5 +137,51 @@ func _run(game: String, viewport: SubViewport) -> void:
 			if lit > 0.0:
 				break
 		_check(lit > 0.0, "the video object shows something")
+		await _check_video_slots(viewport)
 	print("movie_view: ", "OK" if _failed == 0 else "%d FAILED" % _failed)
 	quit(1 if _failed > 0 else 0)
+
+
+func _check_video_slots(viewport: SubViewport) -> void:
+	var canvas := Control.new()
+	viewport.add_child(canvas)
+	var visuals := Visuals.new()
+	_check(visuals.setup(ProjectSettings.globalize_path("user://game")), "video slot visuals set up")
+	var picture := {"background": null, "layers": {}, "stands": {}, "fade": 0.0}
+	canvas.draw.connect(func() -> void: visuals.draw_picture(canvas, picture, Rect2(0, 0, 1920, 1080)))
+	# aqu_01_08 uses this clip in slots 11 and 16. A new slot must start from its own age.
+	var clip := _layer("sdcg01b_movie2.wmv", "video", 1498, 842, 100, 329, 120.0, 211.0, 59.0)
+	picture.layers[11] = clip
+	canvas.queue_redraw()
+	await RenderingServer.frame_post_draw
+	await process_frame
+	if canvas.get_child_count() != 1:
+		_check(false, "the first slot has its own player")
+		canvas.queue_free()
+		return
+	var first := canvas.get_child(0)
+	var second_clip := clip.duplicate()
+	second_clip.age = 0.0
+	picture.layers[16] = second_clip
+	canvas.queue_redraw()
+	await RenderingServer.frame_post_draw
+	await process_frame
+	_check(canvas.get_child_count() == 2 and canvas.get_child(0) == first, "two slots have separate players for the same video")
+	clip.age = 0.0
+	canvas.queue_redraw()
+	await RenderingServer.frame_post_draw
+	await process_frame
+	_check(not is_instance_valid(first) and canvas.get_child_count() == 2, "restarting a slot replaces only its own player")
+	var restarted := canvas.get_child(1)
+	clip.age = 1.0
+	canvas.queue_redraw()
+	await RenderingServer.frame_post_draw
+	await process_frame
+	_check(is_instance_valid(restarted) and canvas.get_child_count() == 2, "an advancing clip keeps its player")
+	picture.layers.clear()
+	canvas.queue_redraw()
+	await RenderingServer.frame_post_draw
+	await process_frame
+	_check(canvas.get_child_count() == 0, "removing a clip stops its player even if the next picture is static")
+	canvas.queue_free()
+	await process_frame

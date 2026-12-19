@@ -50,6 +50,9 @@ func fade(id: int, alpha: float, frames: int) -> void:
 	if not groups.has(id):
 		return
 	_prewarm(id)
+	# The group has no prior blend weight until the first FadeObjectGroup. Its existing
+	# drops take the authored ramp; only drops born after this command use the target.
+	var first_fade := not bool(groups[id].get("filled", false))
 	groups[id].alpha = alpha
 	groups[id]["filled"] = true
 	for mark: Dictionary in _live[id].marks:
@@ -57,10 +60,20 @@ func fade(id: int, alpha: float, frames: int) -> void:
 			mark.alpha = alpha
 			mark.fade_frames = 0
 		else:
+			if first_fade:
+				mark.alpha = 0.0
 			mark.fade_from = mark.alpha
 			mark.fade_to = alpha
 			mark.fade_frames = frames
 			mark.fade_age = 0
+
+
+func finish_fades() -> void:
+	for live: Dictionary in _live.values():
+		for mark: Dictionary in live.marks:
+			if mark.fade_frames > 0:
+				mark.alpha = mark.fade_to
+				mark.fade_frames = 0
 
 
 func advance(frames: float) -> void:

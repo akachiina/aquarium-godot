@@ -4,6 +4,21 @@ extends RefCounted
 const AtlasButton := preload("res://presentation/atlas_button.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const ORIGIN := Vector2(1118, 1043)
+const HEIGHT := 37 # SystemBar.spm rises from below the 1080px canvas.
+const Motion := preload("res://presentation/bar_motion.gd")
+
+
+static func entrance_offset(elapsed: float, count: int) -> int:
+	return HEIGHT - floori(float(HEIGHT) * Motion.travel(floorf(elapsed), count))
+
+
+## The native bar's linear 8-bit opacity is separate from its triangular motion.
+static func opacity_at(elapsed: float, count: int, opening: bool, initial := 1.0) -> float:
+	var age := clampi(floori(elapsed), 0, count)
+	var units := 256 if initial >= 1.0 else roundi(clampf(initial, 0.0, 1.0) * 255.0)
+	var alpha := 256 * age / count if opening else units - units * age / count
+	return mini(255, alpha) / 255.0
+
 
 
 static func setup_button(button: AtlasButton, atlas: Pages, row: Array) -> bool:

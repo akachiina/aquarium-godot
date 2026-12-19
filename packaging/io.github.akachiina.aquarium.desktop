@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=#AQUARIUM
+Name[ja]=#あくありうむ。
+Exec=aquarium
+Icon=io.github.akachiina.aquarium
+Categories=Game;AdventureGame;
+Terminal=false

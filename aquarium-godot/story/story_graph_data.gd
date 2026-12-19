@@ -3,7 +3,7 @@ extends RefCounted
 ## Nodes: line, choice, pass (only changes the picture), transfer (to another scene), title (back to the title screen), end, gap.
 
 # Bump whenever the importer or its command classification changes: it is what retires cached manifests.
-const VERSION := 90
+const VERSION := 98
 
 # The fields of the standing sprite cues. An offset (OFFSET) may be a number, relative to the
 # camera, or absent to keep what the sprite has.

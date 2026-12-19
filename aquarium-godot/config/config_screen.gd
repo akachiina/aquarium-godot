@@ -1,6 +1,7 @@
 extends Control
 
-signal save_menu_requested(save: bool)
+signal exit_requested
+signal save_menu_requested(save: bool, play_select: bool)
 const BarMotion := preload("res://presentation/bar_motion.gd")
 
 
@@ -14,7 +15,9 @@ const TabGroup := preload("res://presentation/pc_tab_group.gd")
 const SystemBar := preload("res://presentation/pc_system_bar.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const PcHelp := preload("res://presentation/pc_help.gd")
+const VoiceTempo := preload("res://presentation/voice_tempo.gd")
 const UiSounds := preload("res://presentation/ui_sounds.gd")
+const Notice := preload("res://presentation/system_notice.gd")
 const ConfigSlider := preload("res://config/config_slider.gd")
 const AssignmentPanel := preload("res://config/assignment_panel.gd")
 const FontColorDropdown := preload("res://config/font_color_dropdown.gd")
@@ -26,6 +29,7 @@ const VOICE_SAMPLES := ["system/02081.ogg", "voice/10553.ogg", "voice/20454.ogg"
 
 var _layout: Layout
 var _settings: Settings
+var _notice: Notice
 var _assets: Assets
 var _tab := -1
 var _bindings: Array[Dictionary] = []
@@ -33,17 +37,18 @@ var _tab_buttons: Array[AtlasButton] = []
 var _sounds := {}
 var _assignments: AssignmentPanel
 var _color_picker: FontColorDropdown
+var _font_picker: PopupMenu
 var _ducked: Array[int] = []
-var _pitch_effect: AudioEffectPitchShift
 var _speaker_index := -1
 var _closing := false
 var _speak_on_entry := true
 ## Set while the screen is only being built and drawn ahead of its use: it makes no sound.
 var silent := false
 var _can_save := false
-var _shared_bars_visible := false
+var _shared_footer_visible := false
 var _opening: Tween
-var _opening_duration: float
+var _instant_tabs := false
+var _previous_wallpaper: TextureRect
 var _confirmation_action: Callable
 var _confirmation_preference: String
 var _confirmation_disabled_option: int
@@ -51,13 +56,15 @@ var _footer_home: Array[Vector2] = []
 
 
 func setup(layout: Layout, assets: Assets, settings: Settings, speak_on_entry: bool = true,
-		can_save := false, shared_bars_visible := false) -> void:
+		can_save := false, shared_bars_visible := false, notice: Notice = null) -> void:
 	_layout = layout
 	_assets = assets
+	_instant_tabs = TabGroup.instant_native_entrance(assets.root)
 	_settings = settings
+	_notice = notice
 	_speak_on_entry = speak_on_entry
 	_can_save = can_save
-	_shared_bars_visible = shared_bars_visible
+	_shared_footer_visible = shared_bars_visible
 
 
 func _ready() -> void:
@@ -67,7 +74,7 @@ func _ready() -> void:
 	_connect_focus(%Back, _layout.rows[70][6])
 	_build_footer()
 	%TextPreview.setup(_settings, _assets.root)
-	%Help.setup(_assets.root, %TextPreview.sample_font())
+	%Help.setup(_assets.root, %TextPreview.sample_font(), _settings)
 	%GameSample.setup(_layout, _settings, _assets.root,
 		%TextPreview.sample_font(), %TextPreview.sample_text())
 	%Confirmation.setup(_layout.atlases.checkwindow, _layout.rows.slice(142, 145))
@@ -107,16 +114,18 @@ func reopen(speak_on_entry: bool, can_save: bool, shared_bars_visible: bool) -> 
 	silent = false
 	_speak_on_entry = speak_on_entry
 	_can_save = can_save
-	_shared_bars_visible = shared_bars_visible
+	_shared_footer_visible = shared_bars_visible
 	_closing = false
 	modulate.a = 1.0
+	for control: Control in _body_controls():
+		control.modulate.a = 1.0
 	%Back.disabled = false
 	%Help.hide()
 	%Tabs.position = Vector2.ZERO
+	%Tabs.modulate.a = 1.0
 	for index in _footer_home.size():
 		_footer_controls()[index].position = _footer_home[index]
 		_footer_controls()[index].modulate.a = 1.0
-	SystemBar.set_enabled($Save, _can_save)
 	if _opening != null and _opening.is_valid():
 		_opening.kill()
 	_refresh_tab()
@@ -134,47 +143,81 @@ func _start_entry() -> void:
 		_play_ui("select")
 
 
+func set_sample_music(track: int) -> void:
+	%GameSample.set_sample_music(track)
+
+
+func set_previous_wallpaper(texture: Texture2D) -> void:
+	if _previous_wallpaper == null:
+		if texture == null:
+			return
+		_previous_wallpaper = TextureRect.new()
+		_previous_wallpaper.name = "PreviousWallpaper"
+		_previous_wallpaper.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_previous_wallpaper.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(_previous_wallpaper)
+		move_child(_previous_wallpaper, %Backdrop.get_index())
+		_previous_wallpaper.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_previous_wallpaper.texture = texture
+	_previous_wallpaper.modulate.a = 1.0
+	_previous_wallpaper.visible = texture != null
+
+
+func _body_controls() -> Array[Control]:
+	return [%Backdrop, %Page, %GameSample, %Speaker, %TextPreview, %FontName, %Controls]
+
+
 func _open_bars() -> void:
 	# CBar starts at zero opacity and reaches 256 in speed-dependent ticks.
 	var ticks := BarMotion.ticks(float(_settings.value("menu_animation_speed", 50)))
-	var bars: Array[Control] = [%Backdrop, %Page, %GameSample, %Speaker, %TextPreview, %FontName, %Controls]
-	if not _shared_bars_visible:
-		bars.append_array([%Tabs, %Back, $Save, $Load, $Config, $Title, $Exit])
+	var bars := _body_controls()
 	for bar: Control in bars:
 		bar.modulate.a = 1.0 / 256.0
+	if _previous_wallpaper != null and _previous_wallpaper.texture != null:
+		%Backdrop.modulate.a = 0.0
 	var footer: Array[Control] = [%Back, $Save, $Load, $Config, $Title, $Exit]
 	var positions: Array[Vector2] = []
 	for control: Control in footer:
 		positions.append(control.position)
-	if not _shared_bars_visible:
-		_set_entry_motion(0.0, ticks, footer, positions)
-	_opening_duration = ticks / 60.0
+	_set_entry_motion(0.0, ticks, footer, positions)
+	var duration := ticks / 60.0
 	_opening = create_tween().set_parallel()
 	_opening.pause()
-	_opening.tween_method(_set_bar_opening.bind(bars, ticks), 0.0, float(ticks), _opening_duration)
-	if not _shared_bars_visible:
-		_opening.tween_method(_set_entry_motion.bind(ticks, footer, positions),
-			0.0, float(ticks), _opening_duration)
+	_opening.tween_method(_set_bar_opening.bind(bars, ticks), 0.0, float(ticks), duration)
+	_opening.tween_method(_set_entry_motion.bind(ticks, footer, positions),
+		0.0, float(ticks), duration)
 
 
 func _process(delta: float) -> void:
-	# A slow frame during menu creation must not consume the whole reveal.
-	if not _opening.custom_step(minf(delta, _opening_duration / 4.0)):
+	# Keep the same discrete clock even when opening the menu took a slow frame.
+	if not _opening.custom_step(minf(delta, 1.0 / 30.0)):
 		set_process(false)
 
 
 func _set_bar_opening(elapsed: float, bars: Array[Control], ticks: int) -> void:
-	var alpha := maxi(1, floori(clampf(elapsed, 0.0, ticks) * 256.0 / ticks)) / 256.0
+	var level := floori(clampf(elapsed, 0.0, ticks) * 256.0 / ticks)
 	for bar: Control in bars:
-		bar.modulate.a = alpha
+		bar.modulate.a = maxi(1, level) / 256.0
+	if _previous_wallpaper != null and _previous_wallpaper.texture != null:
+		# CMenuWallPaper draws the old image first, then the new one with the opposite weight.
+		var frame := clampi(floori(elapsed), 0, ticks)
+		var wallpaper_level := 256 * frame / ticks
+		_previous_wallpaper.modulate.a = mini(255, 256 - wallpaper_level) / 255.0
+		%Backdrop.modulate.a = mini(255, wallpaper_level) / 255.0
+		if wallpaper_level == 256:
+			set_previous_wallpaper(null)
 
 
 func _set_entry_motion(elapsed: float, ticks: int,
 		footer: Array[Control], positions: Array[Vector2]) -> void:
-	var remaining := 1.0 - BarMotion.travel(floorf(elapsed), ticks)
-	%Tabs.position.x = TabGroup.entrance_offset(elapsed, ticks)
+	%Tabs.position.x = TabGroup.native_entrance_offset(elapsed, 1 if _instant_tabs else ticks)
+	var alpha := SystemBar.opacity_at(elapsed, ticks, true)
+	%Tabs.modulate.a = alpha
+	if _shared_footer_visible:
+		return
 	for index in footer.size():
-		footer[index].position = positions[index] + Vector2(0, int(46.0 * remaining))
+		footer[index].position = positions[index] + Vector2(0, SystemBar.entrance_offset(elapsed, ticks))
+		footer[index].modulate.a = alpha
 
 
 func _open_tab(tab: int) -> void:
@@ -200,8 +243,10 @@ func _open_tab(tab: int) -> void:
 	%Speaker.visible = tab == SOUND_TAB
 	%TextPreview.visible = tab == TEXT_TAB
 	%FontName.visible = tab == TEXT_TAB
-	if tab == TEXT_TAB and not _layout.swatches.is_empty():
-		_build_color_picker()
+	if tab == TEXT_TAB:
+		_make_sample_switch()
+		if not _layout.swatches.is_empty():
+			_build_color_picker()
 	if tab >= 5:
 		_assignments = AssignmentPanel.new()
 		_assignments.name = "Assignments"
@@ -233,6 +278,23 @@ func _open_tab(tab: int) -> void:
 	if _tab_buttons[tab] != null:
 		_tab_buttons[tab].grab_focus()
 	_help("")
+
+
+## Row 292 has a hit area but no button sprite. Its original centre is the sample itself.
+func _make_sample_switch() -> void:
+	var target := TextureButton.new()
+	target.name = "Row292"
+	target.size = %TextPreview.size
+	var row: Array = _layout.rows[292]
+	target.position = ORIGIN + Vector2(row[0], row[1]) - target.size * 0.5
+	%Controls.add_child(target)
+	_connect_focus(target, row[6])
+	target.pressed.connect(func() -> void:
+		if _closing or %Confirmation.visible:
+			return
+		_play_ui("select")
+		_settings.set_value("text_sample_shown", not bool(_settings.value("text_sample_shown", true)))
+		%TextPreview.preview())
 
 
 func _make_button(index: int, atlas: String, parent: Control, action: Callable) -> AtlasButton:
@@ -282,6 +344,9 @@ func _show_control_help(control: Control, text: String) -> void:
 
 
 func _help(text: String, bounds := Rect2()) -> void:
+	# Removing a hovered child can emit mouse_exited while this screen is being freed.
+	if is_queued_for_deletion() or not has_node("%Confirmation"):
+		return
 	if text.is_empty() and _tab == 0:
 		%GameSample.preview_option()
 	if %Confirmation.visible:
@@ -301,9 +366,11 @@ func _build_footer() -> void:
 		var button := AtlasButton.new()
 		button.name = names[i]
 		SystemBar.setup_button(button, _layout.atlases.systembar, _layout.rows[65 + i])
-		SystemBar.set_enabled(button, i != 2 and (i != 0 or _can_save))
-		if i < 2:
-			button.pressed.connect(save_menu_requested.emit.bind(i == 0))
+		SystemBar.set_enabled(button, i != 2)
+		if i == 0:
+			button.pressed.connect(_save_pressed)
+		elif i == 1:
+			button.pressed.connect(save_menu_requested.emit.bind(false, true))
 		if i == 3:
 			button.pressed.connect(_return_to_title)
 		elif i == 4:
@@ -313,6 +380,17 @@ func _build_footer() -> void:
 	_footer_home = []
 	for control in _footer_controls():
 		_footer_home.append(control.position)
+
+
+func _save_pressed() -> void:
+	if _closing or %Confirmation.visible:
+		return
+	if _can_save:
+		save_menu_requested.emit(true, true)
+	else:
+		_play_ui("fail")
+		if _notice != null:
+			_notice.present_key("MSG_SAVE_MESSAGE_DISABLETITLE", [], true)
 
 
 func _build_color_picker() -> void:
@@ -358,32 +436,12 @@ func _exit_game() -> void:
 
 
 func _quit_with_farewell() -> void:
-	if int(_settings.value("exit_message")) == 0:
-		get_tree().quit()
-		return
 	_closing = true
 	_help("")
 	%Sample.stop()
 	_clear_sample_effects()
 	%EntryVoice.stop()
-	if int(_settings.value("system_voice_enabled")) == 545:
-		%EntryVoice.stream = _load_audio("voice/100301d.ogg")
-		if %EntryVoice.stream != null:
-			%EntryVoice.play()
-	%ExitShade.show()
-	var farewell: TextureRect = %ExitMessage
-	farewell.texture = Assets.load_image("system/exitmessage")
-	farewell.show()
-	# Original SYSTEM exit: 60 ticks for the message, 120 for fade, then 120 to wait.
-	var exit_animation := create_tween().bind_node(self).set_parallel()
-	exit_animation.tween_property(%ExitShade, "color:a", 1.0, 2.0)
-	exit_animation.tween_property(farewell, "modulate:a", 1.0, 1.0)
-	exit_animation.tween_property(farewell, "position:x", 1477.0, 1.0).set_ease(Tween.EASE_OUT)
-	await exit_animation.finished
-	await get_tree().create_timer(2.0).timeout
-	if %EntryVoice.playing:
-		await %EntryVoice.finished
-	get_tree().quit()
+	exit_requested.emit()
 
 
 func _return_to_title() -> void:
@@ -404,6 +462,7 @@ func _confirm_action(sequence: int, preference: String, confirm_option: int, act
 	if _assignments != null:
 		_assignments.cancel_drag()
 		_assignments.set_input_enabled(false)
+	%Help.hide()
 	%Confirmation.ask(sequence, float(_settings.value("menu_animation_speed", 50)))
 
 
@@ -492,7 +551,7 @@ func _slider_changed(value: float, binding: Dictionary) -> void:
 		_settings.set_value(_key(binding), int(value))
 	_refresh_tab()
 	if _tab == TEXT_TAB:
-		%TextPreview.preview(_key(binding))
+		%TextPreview.preview()
 
 
 func _activate(binding: Dictionary) -> void:
@@ -501,6 +560,9 @@ func _activate(binding: Dictionary) -> void:
 	var index := int(binding.row)
 	var key := _key(binding)
 	_play_ui("select")
+	if index == 262:
+		_open_font_picker(%Controls.get_node_or_null("Row262"))
+		return
 	match binding.kind:
 		"option":
 			_settings.set_value(key, binding.get("option", index))
@@ -511,6 +573,36 @@ func _activate(binding: Dictionary) -> void:
 	_refresh_tab()
 	if _tab == TEXT_TAB:
 		%TextPreview.preview()
+
+
+func _open_font_picker(trigger: Control) -> void:
+	if is_instance_valid(_font_picker):
+		return
+	var choices: PackedStringArray = %TextPreview.font_choices()
+	var current: int = %TextPreview.selected_font_index(choices)
+	var picker := PopupMenu.new()
+	picker.name = "FontPicker"
+	_font_picker = picker
+	add_child(picker)
+	for index in choices.size():
+		picker.add_radio_check_item(%TextPreview.default_font_name() if index == 0 else choices[index], index)
+	picker.set_item_checked(current, true)
+	picker.id_pressed.connect(func(index: int) -> void:
+		%TextPreview.select_font(choices[index])
+		_refresh_tab()
+		%TextPreview.preview())
+	picker.popup_hide.connect(func() -> void:
+		_font_picker = null
+		picker.queue_free()
+		if is_instance_valid(trigger) and trigger.is_visible_in_tree():
+			trigger.grab_focus.call_deferred())
+	picker.window_input.connect(func(event: InputEvent) -> void:
+		if InputEvents.is_cancel(event):
+			picker.set_input_as_handled()
+			picker.hide())
+	picker.popup_centered_clamped(Vector2i(550, 650), 0.75)
+	picker.set_focused_item(current)
+	picker.scroll_to_item(current)
 
 
 func _perform_action(index: int) -> void:
@@ -546,12 +638,7 @@ func _preview(path: String, bus: String, volume: int = 100) -> void:
 	%Sample.volume_db = linear_to_db(maxf(0.0001, volume / 100.0))
 	%Sample.pitch_scale = 1.0
 	if bus == "CharacterVoice":
-		var speed := 1.0 + int(_settings.value("voice_speed")) * 0.02
-		%Sample.pitch_scale = speed
-		if speed > 1.0:
-			_pitch_effect = AudioEffectPitchShift.new()
-			_pitch_effect.pitch_scale = 1.0 / speed
-			AudioServer.add_bus_effect(AudioServer.get_bus_index("CharacterVoice"), _pitch_effect)
+		VoiceTempo.apply(%Sample, float(_settings.value("voice_speed")))
 	if bus in ["CharacterVoice", "SystemVoice"]:
 		for role: String in ["Music", "Effects"]:
 			if bool(_settings.value("duck_%s_for_voice" % role.to_lower(), false)):
@@ -562,13 +649,9 @@ func _preview(path: String, bus: String, volume: int = 100) -> void:
 
 
 func _clear_sample_effects() -> void:
-	if _pitch_effect != null:
-		var index := AudioServer.get_bus_index("CharacterVoice")
-		for effect_index in AudioServer.get_bus_effect_count(index):
-			if AudioServer.get_bus_effect(index, effect_index) == _pitch_effect:
-				AudioServer.remove_bus_effect(index, effect_index)
-				break
-		_pitch_effect = null
+	var player := get_node_or_null("Sample") as AudioStreamPlayer
+	if player != null:
+		VoiceTempo.clear(player)
 	for index: int in _ducked:
 		var name := str(AudioServer.get_bus_name(index)).to_lower()
 		var gain := float(_settings.value(name + "_volume")) / 100.0
@@ -600,6 +683,7 @@ func _reset_tab() -> void:
 	if _tab == TEXT_TAB:
 		keys.append("text_font")
 		keys.append("text_font_family")
+		keys.append("text_sample_shown")
 		for swatch in _layout.swatches.size():
 			for channel: String in TEXT_CHANNELS:
 				keys.append(_text_color_key(channel, swatch))
@@ -616,6 +700,19 @@ func _reset_tab() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if is_instance_valid(_font_picker) and _font_picker.visible:
+		if _is_back_event(event):
+			get_viewport().set_input_as_handled()
+			_font_picker.hide()
+		return
+	if _can_save and not _closing and not is_processing() and not %Confirmation.visible \
+			and (_assignments == null or not _assignments.is_capturing()) \
+			and get_viewport().gui_get_drag_data() == null:
+		var command := AssignmentPanel.save_load_command(event, _settings, _layout.keyboard_defaults)
+		if command != 0:
+			get_viewport().set_input_as_handled()
+			save_menu_requested.emit(command == 11, false)
+			return
 	if _is_back_event(event):
 		get_viewport().set_input_as_handled()
 		if %Confirmation.visible:
@@ -638,6 +735,13 @@ func set_save_menu_overlay(active: bool) -> void:
 		%Help.hide()
 
 
+## CONFIG and the menu above it share the greeting player.
+func save_menu_feedback(save: bool, play_select: bool) -> void:
+	if play_select:
+		_play_ui("select")
+	UiSounds.play_save_load_voice(%EntryVoice, _assets.root, int(_settings.value("system_voice_enabled")) == 545, save)
+
+
 func _is_back_event(event: InputEvent) -> bool:
 	return InputEvents.is_cancel(event)
 
@@ -650,15 +754,37 @@ func _back() -> void:
 	%Sample.stop()
 	_clear_sample_effects()
 	_play_ui("cancel")
-	var speed := roundi(float(_settings.value("menu_animation_speed", 50)) * 32.0 / 100.0)
-	var ticks := maxi(1, (32 - speed) / 2)
-	var closing := create_tween()
-	closing.tween_property(self, "modulate:a", 0.0, ticks / 60.0)
+	if _opening != null and _opening.is_valid():
+		_opening.kill()
+	set_process(false)
+	var ticks := BarMotion.ticks(float(_settings.value("menu_animation_speed", 50)))
+	var closing := create_tween().set_parallel()
+	for control: Control in _body_controls():
+		closing.tween_property(control, "modulate:a", 0.0, ticks / 60.0)
+	var footer := _footer_controls()
+	var start: Array[Vector2] = []
+	for control: Control in footer:
+		start.append(control.position)
+	closing.tween_method(_set_exit_footer.bind(ticks, footer, start, footer[0].modulate.a, %Tabs.modulate.a, %Tabs.position.x),
+		0.0, float(ticks), ticks / 60.0)
 	await closing.finished
 	if %UiSound.playing:
 		await %UiSound.finished
 	closed.emit()
 
 
+func _set_exit_footer(elapsed: float, ticks: int, footer: Array[Control], start: Array[Vector2],
+		footer_alpha: float, tabs_alpha: float, tabs_x: float) -> void:
+	var progress := BarMotion.travel(floorf(elapsed), ticks)
+	var alpha := SystemBar.opacity_at(elapsed, ticks, false, footer_alpha)
+	%Tabs.position.x = TabGroup.native_exit_offset(tabs_x, elapsed, ticks, _instant_tabs)
+	%Tabs.modulate.a = SystemBar.opacity_at(elapsed, ticks, false, tabs_alpha)
+	for index in footer.size():
+		var end: float = _footer_home[index].y + SystemBar.HEIGHT
+		footer[index].position.y = start[index].y + floorf((end - start[index].y) * progress)
+		footer[index].modulate.a = alpha
+
+
 func _exit_tree() -> void:
+	set_previous_wallpaper(null)
 	_clear_sample_effects()

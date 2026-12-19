@@ -135,6 +135,11 @@ func _screen() -> void:
 	screen.language_changed.connect(func(code: String) -> void: changes.append(code))
 	port.add_child(screen)
 	await _frames(4)
+	var path: Control = screen.get("_path")
+	_check(path.text == "No folder chosen yet.", "fresh English placeholder fits after layout")
+	var long_path := "/original".repeat(30) + "/Aquarium"
+	screen.preview(long_path, {"state": "no_exe"})
+	_check(path.text.begins_with("...") and path.text.ends_with("/Aquarium"), "long paths keep the folder name")
 	var audio: Node = screen.get("_audio")
 	var choose: BaseButton = screen.get_node_or_null("%Choose")
 	_check(choose != null and choose == screen.get("_change"), "%Choose is the folder button")
@@ -213,6 +218,29 @@ func _screen() -> void:
 	_check(not screen.get("_narrow"), "and back to wide")
 	_check(Screen.design_base(0.5) == Vector2i(1200, 1200) and Screen.design_base(1.78) == Vector2i(1920, 1080), "design base by aspect")
 	await _language_stays_put(port, screen)
+	screen.free()
+	var fresh: Control = ScreenScene.instantiate()
+	fresh.animate = false
+	fresh.setup("user://game_layout_test", "", "jp")
+	port.add_child(fresh)
+	await _frames(4)
+	_check(fresh.get("_path").text == Strings.new("jp").t("No folder chosen yet."), "fresh Japanese placeholder fits after layout")
+	fresh.free()
+	var blocked: Control = ScreenScene.instantiate()
+	blocked.animate = false
+	var no_vlc := "VLC could not be loaded. Use a build that includes VLC."
+	blocked.setup("user://game_layout_test", "", "jp", no_vlc)
+	port.add_child(blocked)
+	blocked.preview("/x", {"state": "ok", "count": 14})
+	await _frames(2)
+	var blocked_status: Control = blocked.get("_status")
+	var blocked_button: BaseButton = blocked.get("_install")
+	_check(blocked_status.text == "VLC が使えません。VLC つきの AQUARIUM Godot で起動してください。", "missing VLC is translated")
+	_check(blocked_button.disabled, "a valid folder cannot fix missing VLC")
+	blocked.call("_set_language", "en")
+	_check(blocked_status.text == no_vlc, "the blocker follows the language")
+	blocked.call("_start")
+	_check(not blocked.get("_job").running(), "the installer cannot start while VLC is missing")
 	port.free()
 	await _frames(3) # the audio server lets go of the last sounds' playbacks
 

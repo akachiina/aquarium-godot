@@ -14,8 +14,10 @@ var _line := {}
 
 
 class Settings:
-	func value(_key: String, fallback: Variant = null) -> Variant:
-		return fallback
+	var values := {}
+
+	func value(key: String, fallback: Variant = null) -> Variant:
+		return values.get(key, fallback)
 
 
 func _initialize() -> void:
@@ -47,11 +49,30 @@ func _checks() -> void:
 	var host := Control.new()
 	host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_child(host)
+	var settings := Settings.new()
 	var dialogue := DialogueView.new()
-	dialogue.setup(UiFont.menu_font("user://game"), inks.rows, Settings.new(), host, func() -> Dictionary: return _line)
+	dialogue.setup(UiFont.menu_font("user://game"), inks.rows, settings, host, func() -> Dictionary: return _line)
 	host.draw.connect(func() -> void: if not _line.is_empty(): dialogue.paint(host, true))
+	_check_punctuation(dialogue, settings)
 	var normal := await _glyphs(dialogue, host, "「ご主人様」")
+	# Repair replaces files at the same root, not the root itself.
+	var original_root := Library.game_root
+	var repair := "user://test-text-repair-%d" % OS.get_process_id()
+	var config := repair.path_join("config")
+	var table := config.path_join("system.dat")
+	DirAccess.make_dir_recursive_absolute(config)
+	Library.game_root = repair
+	var fallback := await _glyphs(dialogue, host, "@s0001「ご主人様」@s0003")
+	_check(fallback == normal, "An unavailable style table uses normal-size text")
+	_check(DirAccess.copy_absolute(original_root.path_join("config/system.dat"), table) == OK,
+		"The repaired installation has its style table")
+	Library.invalidate_cache()
 	var muttered := await _glyphs(dialogue, host, "@s0001「ご主人様」@s0003")
+	Library.game_root = original_root
+	Library.invalidate_cache()
+	DirAccess.remove_absolute(table)
+	DirAccess.remove_absolute(config)
+	DirAccess.remove_absolute(repair)
 	var shouted := await _glyphs(dialogue, host, "@s6060「ご主人様」")
 	_check(normal.size.y > 20, "The normal line is drawn: %s" % normal)
 	var small := float(muttered.size.y) / normal.size.y
@@ -100,6 +121,8 @@ func _checks() -> void:
 	dialogue.begin_reveal()
 	clock[0] = 1000
 	dialogue.advance(300.0)
+	dialogue.finish_reveal(true)
+	_check(not dialogue.complete() and sought[0] == -1, "Wait for voice keeps a click at the active mark without seeking")
 	dialogue.finish_reveal()
 	_check(sought[0] == 3970, "A click while it waits takes the voice to the mark: %d" % sought[0])
 	clock[0] = -1
@@ -133,6 +156,21 @@ func _paint(host: Control) -> Image:
 		await process_frame
 	await RenderingServer.frame_post_draw
 	return root.get_texture().get_image()
+
+
+func _check_punctuation(dialogue: DialogueView, settings: Settings) -> void:
+	_line = Library._markup("あ、い。う…え.")
+	for option in [281, 280]:
+		settings.values["option_280"] = option
+		dialogue.begin_reveal()
+		var want := PackedFloat32Array([0, 2, 4, 6, 8, 10, 12, 14]) if option == 281 \
+			else PackedFloat32Array([0, 2, 10, 12, 20, 22, 30, 32])
+		_check(dialogue._starts == want, "Punctuation delay %d sets the glyph start ticks: %s" % [option, dialogue._starts])
+	# Library markup's per-line @m32 overrides the setting and removes even punctuation delays.
+	_line = Library._markup("@m32A…B")
+	dialogue.begin_reveal()
+	_check(dialogue._starts == PackedFloat32Array([0, 0, 0]), "Maximum text speed bypasses punctuation delay")
+	settings.values.clear()
 
 
 func _lit_in(image: Image, area: Rect2i) -> int:

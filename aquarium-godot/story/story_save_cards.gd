@@ -1,6 +1,7 @@
 extends RefCounted
 ## Shared original slot artwork for the edge preview and the full save/load menu.
 
+const Notice := preload("res://presentation/system_notice.gd")
 const Table := preload("res://config/button_table.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
 const Runner := preload("res://story/story_runner.gd")
@@ -10,13 +11,68 @@ const Saves := preload("res://story/story_saves.gd")
 const Visuals := preload("res://story/story_visuals.gd")
 const CARD_SIZE := Vector2(631, 226)
 
+
+## The scene extends beyond the camera. Only the part in the thumbnail belongs on a card.
+class PictureBox extends Control:
+	var ink := Node2D.new()
+	var visuals: Visuals
+	var stage: Dictionary
+	var opacity := 1.0
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		clip_contents = true
+		use_parent_material = true
+		ink.use_parent_material = true
+		add_child(ink)
+		ink.draw.connect(func() -> void:
+			visuals.draw_picture(ink, stage, Rect2(Vector2.ZERO, size), opacity, Transform2D.IDENTITY, true))
+
+	func show_picture(renderer: Visuals, picture: Dictionary, rect: Rect2, alpha: float) -> void:
+		position = rect.position
+		if visuals != null and visuals != renderer:
+			visuals.let_go(ink)
+		size = rect.size
+		visuals = renderer
+		stage = picture
+		opacity = alpha
+		show()
+		ink.queue_redraw()
+
+	func retire() -> void:
+		hide()
+		if visuals != null:
+			visuals.let_go(ink)
+			visuals = null
+		stage = {}
+
+	func _exit_tree() -> void:
+		retire()
+
+
+## Reused by this canvas: at most one box per visible card, never one per save or animation frame.
+class PictureRow extends Node2D:
+	var used := 0
+
+	func next_box() -> PictureBox:
+		if used == get_child_count():
+			add_child(PictureBox.new())
+		used += 1
+		return get_child(used - 1)
+
+	func finish() -> void:
+		for index in range(used, get_child_count()):
+			var box: PictureBox = get_child(index)
+			if box.visible:
+				box.retire()
+		used = 0
+
 var _atlas: Pages
 var store: Saves
 var _font: Font
 var _visuals: Visuals
 var _language: String
 var _titles := {} # language -> {script: title}
-var _pumped := -1 # the frame the cache was last pumped for the cards
 
 
 func _init(atlas: Pages, saves: Saves, font: Font, visuals: Visuals, language: String) -> void:
@@ -62,13 +118,18 @@ func comment_text(slot: int) -> String:
 	if not str(entry.get("comment", "")).is_empty():
 		return entry.comment
 	var snapshot: Dictionary = entry.get("snapshot", {})
-	var line: Dictionary = {} if snapshot.is_empty() else store.cards.get_card(snapshot, _language)
+	var script_language := Runner.language_of(snapshot, _language)
+	var line: Dictionary = {} if snapshot.is_empty() else store.cards.get_card(snapshot, script_language)
 	if line.is_empty():
-		line = Runner.describe(_language, snapshot)
+		line = Runner.describe(script_language, snapshot)
 	return str(line.get("text", "")).replace("\n", " ").strip_edges()
 
 
-static func format_timestamp(value: String) -> String:
+static func format_timestamp(entry: Dictionary) -> String:
+	# The original saves local civil time. Existing port saves have only a UTC timestamp.
+	var local: Variant = entry.get("saved_local")
+	var value: String = local if local is String and not local.is_empty() else \
+		Time.get_datetime_string_from_unix_time(int(entry.saved_at))
 	return value.replace("-", "/").replace("T", " ")
 
 
@@ -83,9 +144,12 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		entry = {"locked": true} # an unresolvable save reads as locked
 	var thumbnail := Rect2(position + (Vector2(8, 43) if edge else Vector2(24, 48)), Vector2(278, 156))
 	if edge:
-		var panel := Rect2(position, CARD_SIZE)
-		canvas.draw_rect(panel, Color("#f9f8f5"))
-		canvas.draw_rect(panel, Color("#ee88a8"), false, 2)
+		# CSaveInfo grows/shrinks the backing plate around its center. Its text
+		# and thumbnail fade at fixed positions rather than scaling with the plate.
+		var grow_by := CARD_SIZE * ((32.0 - floorf(32.0 * opacity)) / 512.0)
+		var panel := Rect2(position - grow_by, CARD_SIZE + 2.0 * grow_by)
+		canvas.draw_rect(panel, Color(Color("#f9f8f5"), opacity))
+		canvas.draw_rect(panel, Color(Color("#ee88a8"), opacity), false, 2)
 	else:
 		var number := slot if slot <= Saves.SLOT_COUNT else (slot - 1) % 24 + 1
 		if slot > 144:
@@ -93,7 +157,7 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		canvas.draw_string(_font, position + Vector2(14, 33), str(number), HORIZONTAL_ALIGNMENT_LEFT,
 			-1, 22, Color(Color("#ee88a8"), opacity))
 		canvas.draw_line(position + Vector2(14, 37), position + Vector2(625, 37), Color(Color("#d9d9d9"), opacity))
-	_atlas.draw_page(canvas, _atlas.first_page(4 if entry.get("locked", false) else 3), position, opacity)
+	_atlas.draw_page(canvas, _atlas.first_page(4 if slot >= Saves.AUTO_FIRST or entry.get("locked", false) else 3), position, opacity)
 	if found == null: # its turn has not come
 		return
 	if line.is_empty():
@@ -104,7 +168,11 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		var note := "Middle-click to %s save data." % ("unlock" if locked else "lock")
 		if _language != "en":
 			note = "中クリックでセーブデータを%s" % ("ロック解除" if locked else "ロック")
-		if edge:
+		if slot >= Saves.AUTO_FIRST:
+			var key := "MSG_SAVE_INFO_HELP_LOAD" if edge else (
+				"MSG_SAVE_HELP_AUTO" if slot < Saves.QUICK_FIRST else "MSG_SAVE_HELP_QUICK")
+			note = Notice.text_for("user://game", _language, key).trim_prefix("@c").trim_prefix("@n").replace("@n", "\n")
+		elif edge:
 			note = ("Left-click to save\nRight-click to load\n" if _language == "en" else "左クリックでセーブ\n右クリックでロード\n") + note
 		elif _language == "en":
 			note = "*Middle-click\nto %s save data." % ("unlock" if locked else "lock")
@@ -136,7 +204,7 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 			HORIZONTAL_ALIGNMENT_LEFT, 295, 24, 6, 5, Color(Color.BLACK, opacity))
 		canvas.draw_multiline_string(_font, text_position, visible_excerpt,
 			HORIZONTAL_ALIGNMENT_LEFT, 295, 24, 6, Color(Color("#fff074"), opacity))
-	var time := format_timestamp(Time.get_datetime_string_from_unix_time(int(entry.saved_at)))
+	var time := format_timestamp(entry)
 	_label(canvas, position + (Vector2(300, 207) if edge else Vector2(325, 207)),
 		time, 24, Color("#00e8ed"), opacity)
 
@@ -156,14 +224,26 @@ func draw_thumbnail(canvas: CanvasItem, slot: int, position: Vector2, outer := T
 ## A slot's screen, once its pictures are there: the menu opens at once and they appear as they
 ## arrive, as the original's thumbnails do.
 func _picture(canvas: CanvasItem, stage: Dictionary, destination: Rect2, opacity: float, outer: Transform2D) -> void:
-	if _visuals.ready(stage):
-		_visuals.draw_picture(canvas, stage, destination, opacity, outer)
+	if _visuals.thumbnail_ready(stage):
+		var row: PictureRow = canvas.get_node_or_null("SlotPictures")
+		if row == null:
+			row = PictureRow.new()
+			row.name = "SlotPictures"
+			row.use_parent_material = true
+			canvas.add_child(row)
+			canvas.move_child(row, 0) # below the controls, including the additive hover overlay
+		row.next_box().show_picture(_visuals, stage, outer * destination, opacity)
 		return
-	_visuals.request(stage, 1)
-	if _pumped != Engine.get_process_frames():
-		_pumped = Engine.get_process_frames()
-		Visuals.cache().pump(0) # one picture a frame: a thumbnail is not worth a late one
+	_visuals.request_thumbnail(stage)
+	Visuals.cache().pump_frame(0) # fallback for a card outside the main process pump
 	_redraw_later(canvas)
+
+
+## Hide previews from the previous paint which were not used this time (empty slots, another page, etc.).
+static func finish_pictures(canvas: CanvasItem) -> void:
+	var row: PictureRow = canvas.get_node_or_null("SlotPictures")
+	if row != null:
+		row.finish()
 
 
 ## What a slot shows: its card, {} when it cannot be resolved, or null while a worker finds out
@@ -171,10 +251,11 @@ func _picture(canvas: CanvasItem, stage: Dictionary, destination: Rect2, opacity
 func _line_of(canvas: CanvasItem, snapshot: Dictionary) -> Variant:
 	if snapshot.is_empty():
 		return {}
-	var card := store.cards.get_card(snapshot, _language)
+	var script_language := Runner.language_of(snapshot, _language)
+	var card := store.cards.get_card(snapshot, script_language)
 	if not card.is_empty():
 		return card
-	if not store.cards.request(snapshot, _language):
+	if not store.cards.request(snapshot, script_language):
 		return {}
 	store.cards.pump()
 	_redraw_later(canvas)

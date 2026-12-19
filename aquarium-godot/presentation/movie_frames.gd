@@ -7,10 +7,14 @@ extends RefCounted
 const NmvReader := preload("res://presentation/nmv_reader.gd")
 const MoviePlayer := preload("res://presentation/movie.gd")
 const KEEP_FRAMES := 10
+# A seek at the end of a reordered WMV can yield only the decoder's black preroll picture.
+# Decode a short tail to *completion*, not a guessed frame before the end.
+const TERMINAL_PREROLL_MS := 1000
 
 var _root := ""
-var _views := {} # file name -> {reader|player, texture, frame, used}
+var _views := {} # view key -> {reader|player, texture, frame, used, age}
 var _warned := false
+var _snapshots := {} # outgoing canvas -> {slot: frozen decoded texture}
 var _failed := {} # names that could not be opened: not tried again every frame
 
 
@@ -23,20 +27,43 @@ func setup(root: String) -> void:
 
 ## The texture holding what `layer` shows at its age, or null while there is none (the caller then
 ## draws nothing). NMV textures hold the rows bottom-up: draw them with a negative height.
-func texture(canvas: Node, layer: Dictionary) -> Texture2D:
+func texture(canvas: Node, layer: Dictionary, slot := 0) -> Texture2D:
+	var old: Dictionary = _snapshots.get(canvas.get_instance_id(), {})
+	if old.has(slot):
+		return old[slot]
 	var name: String = layer.name
 	if _failed.has(name):
 		return null
-	var view: Variant = _views.get(name)
+	var age := float(layer.get("age", 0.0))
+	# An NMV can decode any frame. A VLC player has its own clock: two objects using the same
+	# file, or a fresh object in a reused slot, must not inherit each other's playback position.
+	var key := name if layer.media == "nmv" else "%d:%d:%s" % [canvas.get_instance_id(), slot, name]
+	var view: Variant = _views.get(key)
+	if view != null and layer.media != "nmv" and age < float(view.age):
+		_close(key)
+		view = null
 	if view == null:
 		view = _open(canvas, layer)
 		if view == null:
 			_failed[name] = true
 			return null
-		_views[name] = view
+		if layer.media != "nmv":
+			view.canvas = canvas.get_instance_id()
+			view.slot = slot
+			view.name = name
+		_views[key] = view
 	view.used = Engine.get_frames_drawn()
+	view.age = age
 	if layer.media == "nmv":
-		var wanted: int = view.reader.frame_at(float(layer.get("age", 0.0)) * 1000.0 / 60.0)
+		var wanted: int = view.reader.frame_at(age * 1000.0 / 60.0)
+		if view.reader.needs_unfilter():
+			# A read-only cache (or a scene reached before the boot worker finishes)
+			# must not put a full-frame prefix sum on the input/render thread.
+			if view.get("job") == null and wanted != view.frame and wanted != view.get("bad", -1):
+				var job := DeltaFrame.new()
+				view.job = job
+				job.start(view, wanted)
+			return view.texture
 		if wanted != view.frame:
 			var image: Image = view.reader.frame_image(wanted)
 			if image != null:
@@ -49,17 +76,48 @@ func texture(canvas: Node, layer: Dictionary) -> Texture2D:
 	return view.player.texture() if view.player.is_inside_tree() else null
 
 
+## A crossfade's outgoing picture belongs to the stage just drawn. Do not reopen a movie
+## at its old clock time in another player: the texture may change while the new picture plays.
+func snapshot(source: CanvasItem, outgoing: CanvasItem, layers: Dictionary) -> void:
+	var stills := {}
+	for slot: int in layers:
+		var layer: Dictionary = layers[slot]
+		if layer.kind != "movie" or layer.media == "nmv":
+			continue
+		var key := "%d:%d:%s" % [source.get_instance_id(), slot, layer.name]
+		if _views.has(key):
+			var player: Control = _views[key].player
+			var image: Image = player.snapshot() if is_instance_valid(player) and player.texture() != null else null
+			if image != null and not image.is_empty():
+				stills[slot] = ImageTexture.create_from_image(image)
+	if stills.is_empty():
+		_snapshots.erase(outgoing.get_instance_id())
+	else:
+		_snapshots[outgoing.get_instance_id()] = stills
+
+
 ## Closes what nothing has drawn for a few frames.
-func prune() -> void:
+func prune(canvas: Node = null, layers: Dictionary = {}) -> void:
 	var now := Engine.get_frames_drawn()
-	for name: String in _views.keys():
-		if now - int(_views[name].used) > KEEP_FRAMES:
-			_close(name)
+	for key: String in _views.keys():
+		var view: Dictionary = _views[key]
+		if canvas != null and view.get("canvas") == canvas.get_instance_id():
+			var layer: Dictionary = layers.get(view.slot, {})
+			if layer.get("kind") != "movie" or layer.get("name") != view.name:
+				_close(key)
+				continue
+		if now - int(view.used) > KEEP_FRAMES:
+			_close(key)
 
 
-func close() -> void:
-	for name: String in _views.keys():
-		_close(name)
+func close(canvas: Node = null) -> void:
+	if canvas == null:
+		_snapshots.clear()
+	else:
+		_snapshots.erase(canvas.get_instance_id())
+	for key: String in _views.keys():
+		if canvas == null or _views[key].get("canvas") == canvas.get_instance_id():
+			_close(key)
 
 
 ## Bytes held by decoded frames and their textures.
@@ -85,27 +143,60 @@ func _open(canvas: Node, layer: Dictionary) -> Variant:
 		return {"reader": reader, "texture": null, "frame": -1, "used": 0}
 	var player := MoviePlayer.new()
 	player.loop = false
-	player.muted = not layer.get("full", false) # only a full-screen video has sound
+	player.muted = not layer.get("full", false) or layer.get("age", 0.0) >= layer.frames
 	player.volume_percent = float(layer.get("volume", 100))
 	player.offscreen = true
-	if not player.prepare(path):
+	if not FileAccess.file_exists(path) or not player.prepare(path):
 		if not _warned:
 			_warned = true
 			var why := "the bundled VLC decoder is missing on this platform" if not ClassDB.class_exists("VLCMediaPlayer") \
 				else "the file cannot be opened"
 			push_warning("Video %s is not shown: %s. The programmer has a nap. Hold out! Programmer!" % [layer.name, why])
+		player.free()
 		return null
 	canvas.add_child.call_deferred(player) # a draw pass cannot change the tree
 	var late_ms := int(float(layer.get("age", 0.0)) * 1000.0 / 60.0)
-	if late_ms > 100:
+	var end_ms := int(layer.frames * 1000.0 / 60.0)
+	if player.muted and late_ms > 100 and late_ms > end_ms - TERMINAL_PREROLL_MS:
+		player.prepare_tail(maxi(0, end_ms - TERMINAL_PREROLL_MS), late_ms, late_ms >= end_ms)
+		if canvas is CanvasItem:
+			player.recovered_frame_ready.connect((canvas as CanvasItem).queue_redraw, CONNECT_ONE_SHOT)
+	elif late_ms > 100:
 		player.seek(late_ms)
 	return {"player": player, "used": 0}
 
 
-func _close(name: String) -> void:
-	var view: Dictionary = _views[name]
+func _close(key: String) -> void:
+	var view: Dictionary = _views[key]
 	if view.has("reader"):
-		view.reader.close()
+		if view.get("job") == null:
+			view.reader.close()
+		else:
+			view.closed = true # the worker owns the reader until its frame completes
 	elif is_instance_valid(view.player):
 		view.player.queue_free()
-	_views.erase(name)
+	_views.erase(key)
+
+## At most one unfinished frame per open source; later requests follow the current clock rather
+## than queuing obsolete frames. The queued callback owns the job even if its view has closed.
+class DeltaFrame extends RefCounted:
+	var task := -1
+
+	func start(view: Dictionary, frame: int) -> void:
+		task = WorkerThreadPool.add_task(func() -> void:
+			var image: Image = view.reader.frame_image(frame)
+			_publish.call_deferred(view, frame, image, self))
+
+	func _publish(view: Dictionary, frame: int, image: Image, _keep_alive: RefCounted) -> void:
+		WorkerThreadPool.wait_for_task_completion(task)
+		view.job = null
+		if view.get("closed", false):
+			view.reader.close()
+		elif image != null:
+			if view.texture == null:
+				view.texture = ImageTexture.create_from_image(image)
+			else:
+				(view.texture as ImageTexture).update(image)
+			view.frame = frame
+		else:
+			view.bad = frame

@@ -8,12 +8,16 @@ var _images: Array
 var _sequences: Array
 var _timings: Array = [] # per sequence, how many engine frames each of its frames lasts
 var _textures := {}
+var _page_images := {}
+var _sequence_images := {}
 
 
 func open(path: String) -> bool:
 	var model := Reader.new().read(path)
 	if not model.get("ok", false):
 		return false
+	_page_images.clear()
+	_sequence_images.clear()
 	_pages = model.pages
 	_images = model.images
 	_sequences = model.sequences
@@ -44,6 +48,9 @@ func open_model(model: Variant) -> bool:
 		return false
 	_pages = model.pages
 	_images = model.images
+	_page_images.clear()
+	_sequence_images.clear()
+	_timings.clear()
 	_sequences = model.get("sequences", [])
 	_textures.clear()
 	return not _pages.is_empty()
@@ -53,8 +60,39 @@ func set_texture(filename: String, texture: Texture2D) -> void:
 	_textures[filename.to_lower()] = texture
 
 
+## Draw commands on the stage keep their own texture handles. Do not keep an old
+## animation's atlases alive after the owning cache evicts them.
+func clear_textures() -> void:
+	_textures.clear()
+
+
 func image_names() -> Array:
 	return _images
+
+
+## A catalog can contain both languages or several unrelated objects. Keep the pixel
+## dependencies of a page/animation distinct from the inventory of the whole catalog.
+func page_images(page: int) -> Array:
+	if not _page_images.has(page):
+		var found: Array = []
+		for region: Dictionary in regions(page):
+			var index := int(region.image_index)
+			if index >= 0 and index < _images.size() and not found.has(_images[index]):
+				found.append(_images[index])
+		_page_images[page] = found
+	return _page_images[page]
+
+
+func sequence_images(sequence: int) -> Array:
+	if not _sequence_images.has(sequence):
+		var found: Array = []
+		if sequence >= 0 and sequence < _sequences.size():
+			for page: int in _sequences[sequence]:
+				for image: String in page_images(page):
+					if not found.has(image):
+						found.append(image)
+		_sequence_images[sequence] = found
+	return _sequence_images[sequence]
 
 
 func first_page(sequence: int) -> int:
@@ -68,6 +106,13 @@ func page_at(sequence: int, age: float) -> int:
 	if sequence < 0 or sequence >= _timings.size() or _timings[sequence].is_empty():
 		return first_page(sequence)
 	return int(_sequences[sequence][frame_at(_timings[sequence], age)])
+
+
+## Some native callers count the ending tick of each SPM cell as well as the starting tick.
+func inclusive_timings(sequence: int) -> Array:
+	if sequence < 0 or sequence >= _timings.size():
+		return []
+	return _timings[sequence].map(func(timing: float) -> float: return float(maxi(0, int(timing)) + 1))
 
 
 ## The page of one fixed entry of a sequence (SetSpriteObject); -1 when there is none.
@@ -138,6 +183,9 @@ func draw_page(canvas: CanvasItem, index: int, offset: Vector2, alpha: float, ti
 ## The page with every line moved sideways: line y by wave.amplitude * sin of
 ## (y * wave.frequency * 8 + wave.clock) / 65536 turns (the original's raster scroll).
 func draw_page_waved(canvas: CanvasItem, index: int, offset: Vector2, alpha: float, wave: Dictionary) -> void:
+	if wave.amplitude <= 0:
+		draw_page(canvas, index, offset, alpha)
+		return
 	var tint := Color(1, 1, 1, alpha)
 	for region: Dictionary in regions(index):
 		var image_index := int(region.image_index)
@@ -155,6 +203,39 @@ func draw_page_waved(canvas: CanvasItem, index: int, offset: Vector2, alpha: flo
 			canvas.draw_texture_rect_region(texture,
 				Rect2(destination.position + offset + Vector2(shift, line), Vector2(destination.size.x, 1.0)),
 				Rect2(source.position + Vector2(0.0, line * step), Vector2(source.size.x, step)), tint)
+
+
+## Native scaled RasterX (0x7cc8a0): the object supplies a single already-transformed
+## page. The caller's draw transform here is only the final viewport presentation.
+func draw_page_native_raster(canvas: CanvasItem, index: int, logical: Transform2D,
+		alpha: float, wave: Dictionary, screen_height: int) -> void:
+	var chip: Dictionary = regions(index)[0]
+	var texture: Texture2D = _textures.get(str(_images[int(chip.image_index)]).to_lower())
+	if texture == null:
+		return
+	var source := _rect(chip.src_rect)
+	var baked := logical * _rect(chip.dst_rect)
+	var width := int(baked.size.x)
+	var height := int(baked.size.y)
+	if width <= 0 or height <= 0:
+		return
+	var top := int(baked.position.y)
+	var src_top := int(source.position.y)
+	var src_height := int(source.size.y)
+	var phase := int(wave.clock)
+	var frequency := int(wave.frequency) * 8
+	var amplitude := int(wave.amplitude)
+	var tint := Color(1, 1, 1, alpha)
+	for y in range(maxi(0, top), mini(screen_height, int(baked.end.y))):
+		# Clipping the strip to the screen doesn't reset the source row accumulator.
+		var source_y := src_top + (y - top) * src_height / height
+		if source_y >= src_top + src_height:
+			break
+		var turn := TAU * ((phase + frequency * y) & 0xFFFF) / 65536.0
+		var shift := -((amplitude * int(1024.0 * sin(turn)) + 512) >> 10)
+		canvas.draw_texture_rect_region(texture,
+			Rect2(baked.position.x + shift, y, width, 1.0),
+			Rect2(source.position.x, source_y, source.size.x, 1.0), tint)
 
 
 static func _rect(values: Array) -> Rect2:

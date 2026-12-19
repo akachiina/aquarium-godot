@@ -8,19 +8,26 @@ const SpmReader := preload("res://presentation/spm_reader.gd")
 const ZOOM_CENTRE := Vector2(0, -900) # from the place plus the offset
 const TURN_CENTRE := Vector2(0, -360) # not yet compared with the original
 
+const WorkingSet := preload("res://presentation/image_working_set.gd")
+
+var _pixels: WorkingSet
 var _root := ""
 var _places: Array = []
 var _models := {} # file -> parsed spm
 var _pages := {} # "file#page" -> {key, chips, bounds} (no pixels)
 
 
-func setup(root: String) -> bool:
+func setup(root: String, pixels: WorkingSet = null) -> bool:
+	if pixels != null:
+		_pixels = pixels
 	if _root == root and not _places.is_empty():
 		return true
 	var catalog: Dictionary = Catalog.load_catalog(root)
 	if not catalog.ok:
 		push_warning("Standing sprites: " + catalog.reason)
 		return false
+	if _pixels == null:
+		_pixels = WorkingSet.new()
 	_root = root
 	_places = catalog.places
 	_models.clear()
@@ -163,17 +170,17 @@ func _page(file: String, page: int) -> Dictionary:
 		bounds = chip.target if not bounds.has_area() else bounds.merge(chip.target)
 	if not bounds.has_area():
 		return {}
-	_pages[key] = {"key": key, "chips": chips, "bounds": bounds}
+	_pages[key] = {"key": key, "chips": chips, "bounds": bounds, "source_key": _root.path_join(key)}
 	return _pages[key]
 
 
 func _page_need(page: Dictionary) -> Array:
-	return ["stand:" + page.key, _compose.bind(page.chips, page.bounds)]
+	return ["stand:" + page.key, _page_pixels.bind(_pixels, page)]
 
 
 ## The old picture's two parts (see split), side by side in one picture: under, then rest.
 func _mix_need(old: Dictionary, fresh: Dictionary) -> Array:
-	return ["mix:%s>%s" % [old.key, fresh.key], _compose_mix.bind(old, fresh)]
+	return ["mix:%s>%s" % [old.key, fresh.key], _compose_mix.bind(_pixels, old, fresh)]
 
 
 ## Runs on a worker thread.
@@ -192,9 +199,13 @@ static func _compose(chips: Array, bounds: Rect2i) -> Image:
 
 
 ## Runs on a worker thread.
-static func _compose_mix(old: Dictionary, fresh: Dictionary) -> Image:
-	var from := _compose(old.chips, old.bounds)
-	var to := _compose(fresh.chips, fresh.bounds)
+static func _page_pixels(pixels: WorkingSet, page: Dictionary) -> Image:
+	return pixels.obtain(page.source_key, _compose.bind(page.chips, page.bounds))
+
+
+static func _compose_mix(pixels: WorkingSet, old: Dictionary, fresh: Dictionary) -> Image:
+	var from := _page_pixels(pixels, old)
+	var to := _page_pixels(pixels, fresh)
 	if from == null or to == null:
 		return null
 	var parts := split(from, to, fresh.bounds.position - old.bounds.position)

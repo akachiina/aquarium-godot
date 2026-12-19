@@ -2,6 +2,8 @@ class_name SpmReader
 extends RefCounted
 ## Reads NeXAS SPM VER-2.xx page, chip and image tables.
 
+const Cp932 := preload("res://presentation/spm_cp932.gd")
+
 var _data := PackedByteArray()
 var _position := 0
 var _error: Dictionary = {}
@@ -196,9 +198,15 @@ func _cstring() -> String:
 	if end >= _data.size():
 		_set_error("unterminated_spm_string", "Unterminated SPM string")
 		return ""
-	var value := _data.slice(_position, end).get_string_from_multibyte_char("CP932")
+	var raw := _data.slice(_position, end)
 	_position = end + 1
-	return value
+	for byte: int in raw:
+		if byte >= 128:
+			var decoded := Cp932.decode(raw)
+			if decoded.is_empty():
+				_set_error("invalid_spm_string", "SPM string is not valid CP932")
+			return decoded
+	return raw.get_string_from_ascii()
 
 
 func _set_error(code: String, message: String) -> void:

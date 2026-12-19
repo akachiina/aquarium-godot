@@ -6,6 +6,15 @@ extends SceneTree
 const SAVES := "user://test-boot-saves"
 const TITLE := "res://title/title_screen.tscn"
 
+class BootMenuProbe extends "res://app/main.gd":
+	var on_menu_built: Callable
+
+	func _create_save_menu(language: String) -> SaveMenu:
+		var menu := super._create_save_menu(language)
+		if menu != null:
+			on_menu_built.call_deferred(weakref(menu))
+		return menu
+
 var _failures := 0
 var _completed := 0
 var _settings: RefCounted
@@ -22,6 +31,7 @@ func _initialize() -> void:
 	var before: Variant = _settings.value("option_158", 158)
 	for file: String in ["slots.dat", "cards.dat"]:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVES).path_join(file))
+	await _check_exit_before_save_menu_draw()
 	await _check_start(159)
 	await _check_start(158)
 	_settings.set_value("option_158", before)
@@ -48,6 +58,36 @@ func _cover(node: Node) -> String:
 	if node.find_child("LoadingScreen", true, false) != null:
 		return "screen"
 	return "black" if node.find_child("LoadingBlank", true, false) != null else ""
+
+
+func _check_exit_before_save_menu_draw() -> void:
+	var orphans := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+	var menus: Array[WeakRef] = []
+	var app: Control = load("res://app/main.tscn").instantiate()
+	# Replacing the script also replaces its still-unparented Preparation node.
+	app.get("_preparation").free()
+	app.set_script(BootMenuProbe)
+	app.set("on_menu_built", func(reference: WeakRef) -> void:
+		var menu: Control = reference.get_ref()
+		check(menu.get_parent() == null, "Closing while the SAVE/LOAD screen is between creation and drawing")
+		menus.append(reference)
+		app.free())
+	root.add_child(app)
+	await _until(func() -> bool: return not menus.is_empty())
+	check(not menus.is_empty(), "Reached SAVE/LOAD warm-up")
+	if menus.is_empty():
+		app.queue_free()
+		await process_frame
+		return
+	# Let queued deletion of controls from the boot screens finish before measuring.
+	await process_frame
+	await process_frame
+	var menu: Control = menus[0].get_ref()
+	var orphan_delta := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) - orphans
+	check(menu == null and orphan_delta == 0, "Closing during SAVE/LOAD construction leaves %d orphan nodes" % orphan_delta)
+	print("Closing before the first SAVE/LOAD draw: %d orphan nodes" % orphan_delta)
+	if menu != null:
+		menu.free()
 
 
 func _check_start(option: int) -> void:
@@ -83,10 +123,11 @@ func _check_start(option: int) -> void:
 	check(app._screen.scene_file_path == "res://config/config_screen.tscn" and Assets.built == built,
 		"%s: CONFIG was ready: %d pictures made on opening it" % [word, Assets.built - built])
 	app._close_config()
+	var warmed_menu: Control = app._cached_save_menu
 	app._open_save_menu(false)
 	await process_frame
 	await process_frame
-	check(app._save_menu != null and Assets.built == built,
+	check(warmed_menu != null and app._save_menu == warmed_menu and Assets.built == built,
 		"%s: LOAD was ready: %d pictures made on opening it" % [word, Assets.built - built])
 	app._close_save_menu()
 	app._start_story()
@@ -116,6 +157,7 @@ func _check_start(option: int) -> void:
 	check(story.current_text() != line, "The story moved on")
 	app._open_save_menu(false)
 	await process_frame
+	check(app._save_menu == warmed_menu, "%s: reuses the same prewarmed LOAD screen" % word)
 	app._load_overlay_slot(saved)
 	var seen: Array = []
 	var darkest := [0.0] # an array, as a lambda keeps its own copy of a number

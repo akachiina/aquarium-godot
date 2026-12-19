@@ -76,12 +76,29 @@ func _run() -> void:
 	check(not story.get("_interface_hidden"), "...and a click brings it back")
 	await _ui.drag(middle, middle + Vector2(0, -200), MOUSE_BUTTON_RIGHT)
 	check(story.get_node("Backlog").visible, "Right + up opens the backlog")
+	await _ui.seconds(0.35)
 	await _ui.press(middle, MOUSE_BUTTON_RIGHT)
+	await _ui.seconds(0.35)
 	check(not story.get_node("Backlog").visible, "...and a right click closes it")
 	settings.set_value("input_6_1", 4)
 	await _ui.press(middle, MOUSE_BUTTON_MIDDLE)
 	check(story.get_node("Backlog").visible, "A reassigned middle button follows CONFIG")
+	await _ui.seconds(0.35)
 	await _ui.press(middle, MOUSE_BUTTON_RIGHT)
+	await _ui.seconds(0.35)
+	for pair in [[MOUSE_BUTTON_XBUTTON1, 2], [MOUSE_BUTTON_XBUTTON2, 3]]:
+		settings.set_value("input_6_%d" % pair[1], 27)
+		var side := InputEventMouseButton.new()
+		side.position = middle
+		side.global_position = middle
+		side.button_index = pair[0]
+		side.pressed = true
+		root.push_input(side, true)
+		check(Engine.time_scale > 1.0, "Side button %d starts assigned Fast Mode" % pair[1])
+		side.pressed = false
+		root.push_input(side, true)
+		check(is_equal_approx(Engine.time_scale, 1.0), "Releasing side button %d ends Fast Mode" % pair[1])
+		Engine.time_scale = 1.0 # isolate the second button even on failure
 	settings.set_value("option_477", true)
 	await _ui.drag(middle, middle + Vector2(0, -200), MOUSE_BUTTON_RIGHT)
 	check(not story.get_node("Backlog").visible and story.get("_interface_hidden"), "With gestures disabled the drag is a plain right click")

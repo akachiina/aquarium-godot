@@ -51,7 +51,9 @@ var _english := Strings.new("en")
 var _japanese := Strings.new("jp")
 var _target := ""
 var _notice := ""
+var _startup_block := ""
 var _notice_is_error := false
+var _repair_title := false
 var _folder := ""
 var _result := {"state": "none"}
 var _job := Job.new()
@@ -101,10 +103,12 @@ var _window: CheckWindow
 var _curtain: ColorRect
 
 
-func setup(target: String, message: String, code := "en") -> void:
+func setup(target: String, message: String, code := "en", blocker := "", repair_title := false) -> void:
 	_target = target
+	_startup_block = blocker
 	_notice = message
 	_notice_is_error = not message.is_empty()
+	_repair_title = repair_title
 	language = code
 
 
@@ -115,7 +119,7 @@ func _ready() -> void:
 	_picker = %FolderPicker
 	_picker.dir_selected.connect(_choose_folder)
 	_build()
-	if _notice.is_empty() and Installer.was_interrupted(_target):
+	if _startup_block.is_empty() and _notice.is_empty() and Installer.was_interrupted(_target):
 		_notice = _strings.t("A previous installation was interrupted. Install again to finish it: what was already unpacked is kept.")
 		_notice_is_error = false
 	_fit_window()
@@ -141,7 +145,8 @@ func _ready() -> void:
 ## that text stays readable. Restored when the screen leaves. A SubViewport (tests) is left alone.
 func _fit_window() -> void:
 	var window := get_window()
-	if window == null or get_viewport() != window or window.size.y <= 0:
+	# Mobile keeps the display mode selected by Settings, including its letterboxing.
+	if OS.has_feature("mobile") or window == null or get_viewport() != window or window.size.y <= 0:
 		return
 	if _saved_window.is_empty():
 		_saved_window = {"aspect": window.content_scale_aspect, "size": window.content_scale_size}
@@ -471,7 +476,6 @@ func _apply() -> void:
 	for index in _pills.size():
 		Widgets.set_chosen(_pills[index], language == ["jp", "en"][index])
 	var state: String = _result.state
-	_path.text = _folder if state != "none" else _strings.t("No folder chosen yet.")
 	_path.rivals = {} if state != "none" else {"en": _english.t("No folder chosen yet."), "jp": _japanese.t("No folder chosen yet.")}
 	_path.style = "path" if state != "none" else "muted"
 	_fit_path()
@@ -498,7 +502,7 @@ func _apply() -> void:
 	_cancel.visible = busy
 	_cancel.set_enabled(_mode == "installing")
 	_change.set_enabled(not busy)
-	_install.set_enabled(not busy and state == "ok")
+	_install.set_enabled(not busy and state == "ok" and _startup_block.is_empty())
 	_arrange() # texts changed length: the footer's height and focus links follow
 
 
@@ -511,6 +515,8 @@ func _say(node: Control, make: Callable) -> void:
 
 ## [text, style] for the line under the folder.
 func _status_text(words: Strings) -> Array:
+	if not _startup_block.is_empty():
+		return [words.t(_startup_block), "error"]
 	if not _notice.is_empty():
 		return [_notice, "error" if _notice_is_error else "muted"]
 	match str(_result.state):
@@ -530,12 +536,10 @@ func _fit_path() -> void:
 	if _path == null or _field.size.x <= 0.0:
 		return
 	var room := _field.size.x - 52.0
-	var shown := _path.text
-	var full := _folder if str(_result.state) != "none" else shown
-	shown = full
-	_path.text = shown
+	var full := _folder if str(_result.state) != "none" else _strings.t("No folder chosen yet.")
+	_path.text = full
 	var cut := 0
-	while _path.custom_minimum_size.x > room and cut < full.length() - 4:
+	while _path.measure(_path.text, language).x > room and cut < full.length() - 4:
 		cut += 1
 		_path.text = ("…" if language == "jp" else "...") + full.substr(cut)
 	_path.size = Vector2(minf(_path.custom_minimum_size.x, room), _path.custom_minimum_size.y)
@@ -565,7 +569,7 @@ func _set_folder(directory: String) -> void:
 		_notice = ""
 		_notice_is_error = false
 	var space := FolderCheck.space_left(_target if not _target.is_empty() else "user://")
-	_result = FolderCheck.check(directory, space)
+	_result = FolderCheck.check(directory, space, _target, _repair_title)
 	if not _result.has("have"):
 		_result.have = space
 
@@ -587,9 +591,9 @@ func preview(folder: String, result: Dictionary) -> void:
 # ---------------------------------------------------------------- install
 
 func _start() -> void:
-	if _mode != "menu" or str(_result.state) != "ok":
+	if _mode != "menu" or str(_result.state) != "ok" or not _startup_block.is_empty():
 		return
-	if not _job.start(_folder, _target, _notice_is_error):
+	if not _job.start(_folder, _target, _repair_title):
 		_show_error("start", "")
 		return
 	_mode = "installing"

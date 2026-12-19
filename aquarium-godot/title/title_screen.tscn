@@ -49,6 +49,15 @@ anchor_bottom = 1.0
 mouse_filter = 2
 color = Color(0, 0, 0, 1)
 
+[node name="StartupFlash" type="ColorRect" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+color = Color(1, 1, 1, 1)
+
 [node name="CursorSound" type="AudioStreamPlayer" parent="." unique_id=1626668421]
 unique_name_in_owner = true
 

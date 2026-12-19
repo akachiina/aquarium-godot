@@ -291,6 +291,21 @@ func _check_queue() -> void:
 	_settle(cache)
 	check(_built == ["held", "urgent", "later"], "By urgency, and without what is no longer wanted: %s" % [_built])
 	cache.shutdown()
+	_built.clear()
+	cache = Cache.new(BYTES * 8, 1)
+	cache.request("running", _held("running"), -1)
+	cache.pump(1000000)
+	cache.request("obsolete", _paint("obsolete"), -1)
+	cache.request("still-useful", _paint("still-useful"), -1)
+	cache.release_urgency("running", -1, false)
+	cache.release_urgency("obsolete", -1, false)
+	cache.release_urgency("still-useful", -1, true)
+	cache.request("current-turn", _paint("current-turn"), -1)
+	_gate.post()
+	_settle(cache)
+	check(_built == ["running", "current-turn", "still-useful"],
+		"A superseded turn finishes its running worker without delaying the new one: %s" % [_built])
+	cache.shutdown()
 	_completed += 1
 
 

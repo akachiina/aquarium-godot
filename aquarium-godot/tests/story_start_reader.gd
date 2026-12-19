@@ -44,9 +44,23 @@ func run() -> void:
 		fail("The opening script's declared function IDs must be preserved")
 		return
 
+	# A prepared scene loads just this table, but must still reject an incomplete function
+	# after it. Both consumers see identical strings for Japanese, English and the START route.
+	for name: String in ["aqu_01_01.bin", "aqu_01_01_en.bin", "append.bin", "append_en.bin"]:
+		var sample := FileAccess.get_file_as_bytes(script_path.get_base_dir().path_join(name))
+		var complete: Dictionary = reader.parse(sample)
+		var text: Dictionary = reader.read_text_table(sample)
+		if not complete.ok or not text.ok or complete.constant_strings != text.constant_strings:
+			fail("Global string table differs from the full program: " + name)
+			return
+		var clipped := sample.slice(0, sample.size() - 1)
+		if reader.parse(clipped).ok or reader.read_text_table(clipped).ok:
+			fail("Incomplete function record was accepted: " + name)
+			return
+
 	data[0] = 0
 	var malformed: Dictionary = reader.parse(data)
-	if malformed.get("ok", true):
+	if malformed.get("ok", true) or reader.read_text_table(data).ok:
 		fail("A script with a damaged signature must be rejected")
 		return
 

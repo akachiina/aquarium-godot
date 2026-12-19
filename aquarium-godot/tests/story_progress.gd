@@ -116,6 +116,29 @@ func _check_damaged_files() -> void:
 	file.close()
 	var odd_store := Progress.new(odd)
 	check(odd_store.system_flag(13) == 1 and odd_store.read_count("a") == 1, "Wrong entries are skipped, the rest is read")
+	var partial := _path("partial.json")
+	var partial_source := JSON.stringify({"version": Progress.VERSION, "system": [], "cg": [7]})
+	file = FileAccess.open(partial, FileAccess.WRITE)
+	file.store_string(partial_source)
+	file.close()
+	var partial_store := Progress.new(partial)
+	check(partial_store.cg_unlocked(7), "Valid flags can still be read beside a malformed section")
+	partial_store.apply({"kind": "bgm", "index": 1})
+	check(not partial_store.flush() and FileAccess.get_file_as_string(partial) == partial_source,
+		"Malformed structured data is not overwritten by another unlock")
+	if OS.get_name() in ["Linux", "macOS", "FreeBSD", "NetBSD", "OpenBSD", "BSD"]:
+		var unreadable := _path("denied.json")
+		var original := JSON.stringify({"version": Progress.VERSION, "cg": [8]})
+		file = FileAccess.open(unreadable, FileAccess.WRITE)
+		file.store_string(original)
+		file.close()
+		if FileAccess.set_unix_permissions(unreadable, 0) == OK:
+			if FileAccess.open(unreadable, FileAccess.READ) == null:
+				var denied := Progress.new(unreadable)
+				denied.apply({"kind": "bgm", "index": 2})
+				check(not denied.flush(), "Progress cannot be saved over an unreadable file")
+			FileAccess.set_unix_permissions(unreadable, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+			check(FileAccess.get_file_as_string(unreadable) == original, "A file that cannot be opened remains in place")
 
 
 func _check_developer() -> void:

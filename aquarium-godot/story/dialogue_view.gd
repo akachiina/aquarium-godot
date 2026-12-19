@@ -8,6 +8,7 @@ extends RefCounted
 ## scenes that change the speaker's name over the same picture.
 
 const NarrationGlyphs := preload("res://story/narration_glyphs.gd")
+const StoryFont := preload("res://presentation/story_font.gd")
 const SequentialFade := preload("res://presentation/sequential_fade.gd")
 
 const SCREEN := Vector2(1920, 1080)
@@ -20,7 +21,7 @@ const RUBY_SIZE := 18
 const RUBY_ADVANCE := 16.3 # measured: seven reading glyphs span 114
 const RUBY_RAISE := 40.0
 const GLYPH_SPACING := 1
-const GLYPH_FADE_TICKS := 6
+const GLYPH_FADE_TICKS := SequentialFade.GLYPH_TICKS
 const TEXT_LINE_HEIGHT := 58.0
 const NAME_FADE_TICKS := 12
 
@@ -39,7 +40,6 @@ var _host: Control
 var _line_of: Callable
 var _inks: Array = [] # fontcolor.dat: names, then red, green and blue in sixteenths
 var _settings: Object
-var _text_speed := 16
 var _name_from := ""
 var _name_from_ink := Color.WHITE
 var _name_shown := ""
@@ -47,16 +47,44 @@ var _name_ink := Color.WHITE
 var _name_ticks := float(NAME_FADE_TICKS)
 var _starts := PackedFloat32Array() # the tick each glyph of the line starts to show at
 var _marks: Array = [] # @t marks of this part still ahead: {glyph, ms}
+var _ruby_glyphs: NarrationGlyphs
 
 
 ## `host` sizes the drawing; `line_of` returns the line on screen ({} when none).
 func setup(p_font: Font, p_inks: Array, p_settings: Object, host: Control, line_of: Callable) -> void:
 	font = p_font
 	glyphs = NarrationGlyphs.new(font, TEXT_SIZE)
+	_ruby_glyphs = NarrationGlyphs.new(font, RUBY_SIZE)
 	_inks = p_inks
 	_settings = p_settings
 	_host = host
 	_line_of = line_of
+	_update_face()
+	_update_style()
+	if _settings.has_signal("changed"):
+		_settings.connect("changed", _on_text_style_changed)
+
+
+func _on_text_style_changed(key: String, _value: Variant) -> void:
+	if key in ["text_bold", "text_gradient", "text_outline", "text_shadow"]:
+		_update_style()
+	elif key == "text_font_family" or key == "text_font":
+		_update_face()
+	else:
+		return
+	if is_instance_valid(_host):
+		_host.queue_redraw()
+
+
+func _update_face() -> void:
+	var face := StoryFont.resolve_for(font as FontFile, StoryFont.requested_family(_settings))
+	glyphs.set_face(face)
+	_ruby_glyphs.set_face(face)
+
+
+func _update_style() -> void:
+	for cache: NarrationGlyphs in [glyphs, _ruby_glyphs]:
+		cache.apply_style(_settings)
 
 
 func line() -> Dictionary:
@@ -102,8 +130,31 @@ func complete() -> bool:
 	return reveal_ticks >= reveal_end
 
 
-func glyph_delay(character: String) -> int:
-	return (32 - _text_speed) / (2 if character.unicode_at(0) < 128 else 1)
+## Each reached body row can show an underline before its glyphs are fully opaque.
+func underline_rows() -> PackedInt32Array:
+	var rows := PackedInt32Array()
+	var span := segment_span()
+	var built := mini(span.y, _starts.size())
+	var first_pending := mini(span.x, built)
+	while first_pending < built and (complete() or _starts[first_pending] <= reveal_ticks):
+		first_pending += 1
+	var glyph := 0
+	var wrapped := rendered_lines()
+	for row in wrapped.size():
+		if glyph >= built or glyph > first_pending:
+			break
+		var has_ink := false
+		for character: String in wrapped[row]:
+			if character != " ":
+				has_ink = has_ink or (glyph < built and character != "　")
+				glyph += 1
+		if has_ink:
+			rows.append(row)
+	return rows
+
+
+func body_row_spacing() -> float:
+	return TEXT_SIZE * float(line().get("glyph_scale", Vector2.ONE).y) + (TEXT_LINE_HEIGHT - TEXT_SIZE)
 
 
 func glyph_advance(character: String) -> int:
@@ -119,23 +170,13 @@ static func advance_of(character: String, scale_x := 1.0) -> int:
 ## Starts the part of the line at `segment` from its first glyph.
 func begin_reveal() -> void:
 	glyphs.prepare(current_text(), current_ink())
-	_text_speed = roundi(clampf(float(_settings.value("text_speed", 50)), 0.0, 100.0) * 32.0 / 100.0)
+	var speed := SequentialFade.speed_level(float(_settings.value("text_speed", 50)))
 	if int(line().get("text_speed", -1)) >= 0: # @mNN in the line
-		_text_speed = int(line().text_speed)
-	reveal_ticks = 0.0
-	reveal_end = 0
+		speed = int(line().text_speed)
 	var span := segment_span()
-	_starts.clear()
-	var delay := 0
-	for text in rendered_lines():
-		for character in text:
-			var inside := _starts.size() >= span.x and _starts.size() < span.y
-			if character != " ":
-				_starts.append(ceili(delay / 8.0) if inside and _text_speed < 32 else 0)
-				if inside and _text_speed < 32:
-					reveal_end = int(_starts[-1]) + GLYPH_FADE_TICKS
-			if inside:
-				delay += glyph_delay(character)
+	reveal_ticks = 0.0
+	_starts = SequentialFade.starts(rendered_lines(), speed, _settings.value("option_280", 280) == 280, span)
+	reveal_end = SequentialFade.end_tick(_starts, speed, span)
 	_marks = line().get("voice_marks", []).filter(func(mark: Dictionary) -> bool:
 		return mark.glyph >= span.x and mark.glyph < mini(span.y, _starts.size()))
 	if not _marks.is_empty():
@@ -144,11 +185,17 @@ func begin_reveal() -> void:
 
 
 ## Shows the part whole. A voice still short of the mark the text waits at jumps to it (FUN_005b3ee0).
-func finish_reveal() -> void:
+func finish_reveal(wait_for_mark := false) -> void:
 	if not _marks.is_empty() and voice_seek.is_valid():
 		var clock := _voice_at()
-		if clock >= 0 and clock < int(_marks[0].ms):
-			voice_seek.call(int(_marks[0].ms))
+		for mark: Dictionary in _marks:
+			if clock < 0 or clock >= int(mark.ms):
+				continue
+			if wait_for_mark:
+				reveal_ticks = maxf(reveal_ticks, _starts[mark.glyph])
+				return
+			voice_seek.call(int(mark.ms))
+			break
 	_marks.clear()
 	reveal_ticks = reveal_end
 
@@ -263,7 +310,7 @@ const NO_LINE_END := "‘“（〔［｛〈《「『【"
 ## the next line, or an opening one close this) it breaks before `index` (FUN_006833b0, FUN_006831d0).
 static func _breaks_early(text: String, index: int, left: int, scale_x: float) -> bool:
 	var slots := left / (roundi(FULL_GLYPH_WIDTH * scale_x) + GLYPH_SPACING)
-	if slots >= 4 or 4 + slots * 2 >= _half_widths(text.substr(index)):
+	if slots >= 4 or 4 + slots * 2 >= SequentialFade.half_widths(text.substr(index)):
 		return false
 	for k in slots + 1:
 		var first := index + k + 1
@@ -273,14 +320,6 @@ static func _breaks_early(text: String, index: int, left: int, scale_x: float) -
 		if not (second != "" and second in NO_LINE_START) and not text[first] in NO_LINE_END:
 			return false
 	return true
-
-
-## Width of a piece of text in half glyphs (FUN_005ec150).
-static func _half_widths(text: String) -> int:
-	var count := 0
-	for character in text:
-		count += 1 if character.unicode_at(0) < 128 or (character.unicode_at(0) >= 0xFF61 and character.unicode_at(0) <= 0xFF9F) else 2
-	return count
 
 
 ## Draws the name (when `dialogue`) and the glyphs of the current line.
@@ -313,7 +352,7 @@ func paint(canvas: CanvasItem, dialogue: bool) -> void:
 			x += 0 if hang.is_empty() else glyph_advance(hang)
 		# A glyph cell of another height keeps the bottom of the normal one (FUN_00686330 moves the pen by the
 		# difference), and its lines are its height plus the same spacing apart (FUN_00683760).
-		var line_height := TEXT_SIZE * glyph_scale.y + (TEXT_LINE_HEIGHT - TEXT_SIZE)
+		var line_height := body_row_spacing()
 		var y := first_baseline + line_height * index + (TEXT_SIZE - font.get_ascent(TEXT_SIZE)) * (1.0 - glyph_scale.y)
 		for character in text:
 			var inside := glyph >= span.x and glyph < span.y
@@ -393,7 +432,7 @@ func _draw_ruby(canvas: CanvasItem, reading: Dictionary, position: Vector2, stre
 	var x: float = position.x + (words - reading.text.length() * RUBY_ADVANCE) / 2.0
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, scale)
 	for character: String in reading.text:
-		canvas.draw_string_outline(font, Vector2(x, position.y), character, HORIZONTAL_ALIGNMENT_LEFT, -1, RUBY_SIZE, 4, Color.WHITE)
-		canvas.draw_string(font, Vector2(x, position.y), character, HORIZONTAL_ALIGNMENT_LEFT, -1, RUBY_SIZE, ink)
+		if character != " ":
+			_ruby_glyphs.draw(canvas, character.unicode_at(0), Vector2(x, position.y), 1.0, ink)
 		x += RUBY_ADVANCE
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, scale * stretch)

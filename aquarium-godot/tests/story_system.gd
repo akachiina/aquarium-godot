@@ -95,19 +95,88 @@ func _run() -> void:
 		await _ui.key_event(fast, false)
 		check(is_equal_approx(Engine.time_scale, 1.0), "...and letting go brings it back")
 
+	# CONFIG takes input from the story, so the release goes to a different screen.
+	for held in [fast, skip_all]:
+		if held == 0:
+			continue
+		await _ui.key_event(held, true)
+		app.call("_config", false)
+		await _ui.key_event(held, false)
+		app.call("_close_config")
+		check(is_equal_approx(Engine.time_scale, 1.0) and story.get("_speed_mode") == "",
+			"A release in CONFIG must not leave Fast Mode or held Skip running in the story")
+		story.call("release_command", 27)
+		story.call("release_command", 8)
+
 	# Panic Mode (18): a cover and no sound, until a click
 	var panic := _key_of(story, 18)
 	check(panic != 0, "Panic Mode has a key by default")
 	if panic != 0:
+		if fast != 0:
+			await _ui.key_event(fast, true)
+		var old_title := root.title
 		await _ui.key(panic)
+		if fast != 0:
+			await _ui.key_event(fast, false)
+			check(is_equal_approx(Engine.time_scale, 1.0), "Panic takes input without stranding global Fast Mode")
+		check(root.title == "New Text Document.txt", "Panic uses the original localized Notepad window title")
 		var cover := app.get_node_or_null("PanicCover") as Control
 		check(cover != null and cover.size.is_equal_approx(Vector2(1920, 1080)), "Panic Mode covers the screen")
 		check(AudioServer.is_bus_mute(AudioServer.get_bus_index("Master")), "...and mutes the sound")
+		check(not app.get_node("GameCursor").visible, "the game cursor does not give away Panic Mode")
+		app._on_focus(false)
+		app._on_focus(true)
+		check(AudioServer.is_bus_mute(AudioServer.get_bus_index("Master")),
+			"refocusing the window does not leak game audio under Panic Mode")
+		var image := Image.load_from_file("user://game/system/panicmode.bmp")
+		var art: Texture2D = cover.get("_art") if cover != null else null
+		check(art != null and image != null and art.get_size() == Vector2(1920, 1080)
+			and art.get_image().get_data() == image.get_data(), "Panic draws the installed original notepad image")
+		if art != null and DisplayServer.get_name() != "headless":
+			await RenderingServer.frame_post_draw
+			var frame := root.get_texture().get_image()
+			var mismatches := 0
+			var dark := 0
+			for y in range(5, frame.get_height() - 2, 7):
+				for x in range(5, frame.get_width() - 2, 7):
+					var sample := (Vector2(x, y) + Vector2(0.5, 0.5)) * Vector2(image.get_size()) \
+						/ Vector2(frame.get_size()) - Vector2(0.5, 0.5)
+					var at := Vector2i(sample.floor())
+					var frac := sample - Vector2(at)
+					var top := image.get_pixelv(at).lerp(image.get_pixelv(at + Vector2i.RIGHT), frac.x)
+					var bottom := image.get_pixelv(at + Vector2i.DOWN).lerp(image.get_pixelv(at + Vector2i.ONE), frac.x)
+					var target := top.lerp(bottom, frac.y)
+					var observed := frame.get_pixel(x, y)
+					if target.r < 0.75:
+						dark += 1
+					if maxf(absf(target.r - observed.r), maxf(absf(target.g - observed.g),
+							absf(target.b - observed.b))) > 2.0 / 255.0:
+						mismatches += 1
+			check(dark > 0 and mismatches == 0,
+				"the scaled viewport shows the original notepad art (%d mismatches)" % mismatches)
 		await _ui.key(KEY_SPACE)
 		check(app.get_node_or_null("PanicCover") != null, "Keys do not leave it")
 		await _ui.press(Vector2(900, 500))
 		check(app.get_node_or_null("PanicCover") == null, "A click returns to the game")
+		check(root.title == old_title, "leaving Panic restores the original window title")
 		check(not AudioServer.is_bus_mute(AudioServer.get_bus_index("Master")), "...with the sound back")
+		await _ui.key(panic)
+		var line_before: int = story._last_advance_msec
+		var segment_before: int = story._segment
+		# Feed actual touch events from the viewport without relying on an emulated click.
+		var touch := InputEventScreenTouch.new()
+		touch.position = Vector2(900, 500)
+		touch.pressed = true
+		root.push_input(touch, true)
+		await process_frame
+		check(app.get_node_or_null("PanicCover") == null, "Touch dismisses Panic without mouse emulation")
+		touch.pressed = false
+		root.push_input(touch, true)
+		await process_frame
+		check(story._last_advance_msec == line_before and story._segment == segment_before,
+			"The dismissing touch does not advance the hidden story")
+		if app.get_node_or_null("PanicCover") != null:
+			await _ui.press(Vector2(900, 500)) # allow the other system command checks to continue
 
 	# Display switch (21): the setting follows
 	var switch := _key_of(story, 21)

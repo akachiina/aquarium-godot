@@ -102,10 +102,13 @@ func _check_shutdown() -> void:
 	var prep: Node = Preparation.new()
 	var applied := []
 	var finished := []
+	var finished_lock := Mutex.new()
 	for index in 12:
 		prep.add(prep.Tier.ESSENTIAL, "work%d" % index, func() -> int:
 			OS.delay_msec(5)
+			finished_lock.lock()
 			finished.append(index)
+			finished_lock.unlock()
 			return index, func(_result: Variant) -> void: applied.append(index))
 	prep.step(0)
 	var running: int = prep.running()

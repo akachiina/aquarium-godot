@@ -18,6 +18,7 @@ static var last_error := ""
 static var described := {}
 static var _scenes := {}
 static var _pending := {} # scenes being read on a worker: key -> {task, result}
+static var _style_lock := Mutex.new()
 static var _styles: Array = []
 static var _styles_root := ""
 
@@ -26,6 +27,10 @@ static func invalidate_cache() -> void:
 	finish_prefetches()
 	_scenes.clear()
 	described.clear()
+	_style_lock.lock()
+	_styles_root = ""
+	_styles = []
+	_style_lock.unlock()
 
 
 ## {ok, name, entry, nodes} or {ok: false, error}. Lines carry their text, options their label.
@@ -45,7 +50,7 @@ static func scene(language: String, name: String) -> Dictionary:
 	return _scenes[key]
 
 
-## Reads a scene without keeping it: touches no shared cache, so a thread may call it.
+## Reads a scene without keeping it. Workers share only the immutable font style table.
 static func read(language: String, name: String) -> Dictionary:
 	return _read(_normal(language), name)
 
@@ -124,11 +129,14 @@ static func _read(language: String, name: String) -> Dictionary:
 	if not imported.ok:
 		return imported
 	var path := Localized.script(game_root, language, name)
-	var parsed := Reader.new().parse(FileAccess.get_file_as_bytes(path))
+	var parsed := Reader.new().read_text_table(FileAccess.get_file_as_bytes(path))
 	if not parsed.get("ok", false):
 		return {"ok": false, "error": "%s: %s" % [path, parsed.get("error", "invalid script")]}
 	var strings: Array = parsed.constant_strings
-	var nodes: Array = imported.manifest.nodes.duplicate(true)
+	# ensure() parses a fresh manifest for this read, including worker reads. Enrich those
+	# nodes directly instead of duplicating the complete graph and all of its cue arrays.
+	var nodes: Array = imported.manifest.nodes
+	var marks := InlineMarks.new()
 	var mismatch := {"ok": false, "error": "%s does not match %s" % [Importer.manifest_path(language, name), path]}
 	for node: Dictionary in nodes:
 		if node.type == "choice":
@@ -148,9 +156,9 @@ static func _read(language: String, name: String) -> Dictionary:
 		if not node.voice.is_empty():
 			text = text.trim_prefix("@v@v" + node.voice) if text.begins_with("@v@v" + node.voice) \
 				else text.trim_prefix("@v" + node.voice)
-		var line := _markup(text)
+		var line := _markup(text, marks)
 		# A control code is @ and a letter; "@&$%$#!!!" in the English script is a bleeped swear word.
-		if RegEx.create_from_string("@[A-Za-z]").search(line.text) != null:
+		if "@" in line.text and marks.unknown.search(line.text) != null:
 			# The story stops at this line, as it does at an unknown command.
 			push_warning("%s: unknown text markup at %s: %s" % [path, node.id, line.text])
 			node.blocked.append("text markup")
@@ -163,43 +171,62 @@ static func _read(language: String, name: String) -> Dictionary:
 ## four unused fields and a colour). The engine copies them to 0x9acdc4 (FUN_00680180 gives the message window
 ## its row; row 2, 36x40, is the story's). Cached per game root; empty when the file cannot be read.
 static func font_styles() -> Array:
-	if _styles_root == game_root:
-		return _styles
-	_styles_root = game_root
-	_styles = []
+	_style_lock.lock()
+	if _styles_root != game_root:
+		_styles = _read_font_styles(game_root)
+		_styles_root = game_root
+	var styles := _styles
+	_style_lock.unlock()
+	return styles
+
+
+static func _read_font_styles(root: String) -> Array:
+	var styles := []
 	var table: Dictionary = load("res://config/button_table.gd").new().load_table(
-		game_root.path_join("config/system.dat"))
+		root.path_join("config/system.dat"))
 	if table.get("ok", false) and not table.rows.is_empty():
 		var fields: Array = table.rows[0]
 		for start in range(840, mini(fields.size(), 1104) - 10, 11):
-			_styles.append(Vector2i(int(fields[start]), int(fields[start + 1])))
-	return _styles
+			styles.append(Vector2i(int(fields[start]), int(fields[start + 1])))
+	styles.make_read_only()
+	return styles
+
+
+## Compiled once per scene read and never shared across prefetch workers.
+class InlineMarks:
+	var time := RegEx.create_from_string("@t([0-9]{4})")
+	var expression := RegEx.create_from_string("@h([A-Z]+_[A-Z0-9][0-9]{3}[A-Z]{2}[0-9]?)?")
+	var speed := RegEx.create_from_string("@m([0-9]{2})")
+	var ruby := RegEx.create_from_string("@r([^@]+)@([^@]*)@")
+	var size := RegEx.create_from_string("@s[0-9]{4}")
+	var unknown := RegEx.create_from_string("@[A-Za-z]")
 
 
 ## The script's inline marks: @n new line, @p pause for a click, @k held line, @sWWHH glyph cell (36x40 is
 ## the story's), @s00NN the font style of row NN-1 (@s0001 the small muttering one, @s0003 the normal one:
-## FUN_00686330), @rBASE@READING@ furigana. @t and @h are removed (see TEXT_GAPS in
-## installation/story_commands.gd).
-static func _markup(raw: String) -> Dictionary:
+## FUN_00686330), @rBASE@READING@ furigana. @t becomes a voice time; @h expressions are handled at import.
+static func _markup(raw: String, marks: InlineMarks = null) -> Dictionary:
+	if marks == null:
+		marks = InlineMarks.new()
 	# @tNNNN is a time of the line's voice in centiseconds (FUN_00686470, FUN_00686dd0): it stays in the text
 	# as a placeholder until the glyph it stands before is known.
 	var voice_times: Array[int] = []
-	for found_time: RegExMatch in RegEx.create_from_string("@t([0-9]{4})").search_all(raw):
+	for found_time: RegExMatch in marks.time.search_all(raw):
 		voice_times.append(found_time.get_string(1).to_int() * 10)
-	raw = RegEx.create_from_string("@t[0-9]{4}").sub(raw, VOICE_MARK, true)
-	raw = RegEx.create_from_string("@h([A-Z]+_[A-Z0-9][0-9]{3}[A-Z]{2}[0-9]?)?").sub(raw, "", true)
+	raw = marks.time.sub(raw, VOICE_MARK, true)
+	raw = marks.expression.sub(raw, "", true)
 	# @mNN sets the typing speed of the line (0..32, two decimal digits: FUN_006842e0 maps m to 0x685930,
 	# which stores it where the per-glyph delay `0x20 - speed` reads it, FUN_00683bb0). @a puts the line in
 	# the engine's self-advancing state (0x10, FUN_00684d80), whose wait is the Auto mode's (FUN_005b3ee0).
 	var text_speed := -1
-	var found_speed := RegEx.create_from_string("@m([0-9]{2})").search(raw)
+	var found_speed := marks.speed.search(raw)
 	if found_speed != null:
 		text_speed = clampi(found_speed.get_string(1).to_int(), 0, 32)
 		raw = raw.replace(found_speed.get_string(), "")
 	var auto_advance := "@a" in raw
 	raw = raw.replace("@a", "")
 	var ruby: Array = [] # {from, count} in drawn glyphs, with the reading
-	var annotation := RegEx.create_from_string("@r([^@]+)@([^@]*)@")
+	var annotation := marks.ruby
 	var found := annotation.search(raw)
 	while found != null:
 		var before := raw.left(found.get_start())
@@ -216,7 +243,7 @@ static func _markup(raw: String) -> Dictionary:
 			cell = styles[cell.y - 1] if cell.y >= 1 and cell.y <= styles.size() else Vector2i(36, 40)
 		glyph_scale = Vector2(cell.x / 36.0, cell.y / 40.0)
 		raw = raw.substr(6)
-	raw = RegEx.create_from_string("@s[0-9]{4}").sub(raw, "", true)
+	raw = marks.size.sub(raw, "", true)
 	var text := ""
 	var stops: Array[int] = [] # glyphs shown before each pause
 	var parts := raw.replace("@k", "").split("@p")

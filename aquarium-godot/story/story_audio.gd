@@ -1,12 +1,12 @@
 extends Node
 ## Keeps the script's sound loops, one-shot effects and dialogue voice apart.
 
-const Limits := preload("res://presentation/resource_limits.gd")
-const Settings := preload("res://config/settings.gd")
+signal voice_started(player: AudioStreamPlayer)
 
-# PLACEHOLDER: level and fade-in kept from the earlier port. The volume and fade arguments of the
-# loop command are not decoded yet; remove this once they are (plan stage E2).
-const LOOP_LEVELS := {"fire02#": {"volume": 0.6, "fade": 1.0}}
+const Limits := preload("res://presentation/resource_limits.gd")
+const VoiceTempo := preload("res://presentation/voice_tempo.gd")
+const Samples := preload("res://presentation/story_sample.gd")
+const Settings := preload("res://config/settings.gd")
 
 const Table := preload("res://config/button_table.gd")
 const MUSIC_CHANNEL := -1000 # same value as the stage's
@@ -21,10 +21,11 @@ const SPEAKER_CARD := 530 # CONFIG's character cards 530-533 are char.dat's voic
 
 var _settings: Settings
 var _root := ""
-var _voices: Dictionary[String, AudioStreamOggVorbis] = {}
+var _voices: Dictionary[String, AudioStream] = {}
 var _effects: Dictionary[String, AudioStream] = {} # a few effects are .wav files (13 of 8,100)
 var _loop_streams: Dictionary[String, AudioStreamOggVorbis] = {}
 var _loop_players: Dictionary[int, AudioStreamPlayer] = {}
+var _loop_targets: Dictionary[int, int] = {}
 var _fades: Dictionary[int, Tween] = {}
 var _fading_out := {} # channel -> tween
 var _music: AudioStreamPlayer
@@ -35,6 +36,7 @@ var _music_percent := 100 # BGM音量: the script's level, moved by BGMFade
 var _music_tween: Tween
 ## SetVoiceVolume's level (ボイス音量), in percent, for the voices played from now on.
 var voice_percent := 100
+var _playing_voice_percent := 100 # held for this release even if the script changes voice_percent
 var _voice_groups: Array[int] = [] # char.dat's third column, per character (-1: no voice)
 var _duck_frames := {} # bus -> frames into the 32-frame duck
 var _duck_effects := {} # bus -> its AudioEffectAmplify, while this story is in the tree
@@ -98,7 +100,10 @@ func prepare(nodes: Array) -> void:
 		for cue: Dictionary in node.cues + node.get("after", []):
 			if cue.c == "sound":
 				_keep(_effects, cue.name, _effects.get(cue.name) if _effects.has(cue.name)
-					else _load_stream("se/%s.ogg" % cue.name), Limits.EFFECTS)
+					else _script_sample(cue.name), Limits.EFFECTS)
+			elif cue.c == "voice":
+				_keep(_voices, cue.name, _voices.get(cue.name) if _voices.has(cue.name)
+					else _script_sample(cue.name, true), Limits.VOICES)
 			elif cue.c == "loop" and not _loop_streams.has(cue.name):
 				var stream := _load_stream("se/%s.ogg" % cue.name)
 				if stream is AudioStreamOggVorbis:
@@ -116,55 +121,80 @@ func _keep(streams: Dictionary, name: String, stream: AudioStream, limit: int) -
 
 
 ## Makes the playing loops equal to the stage's: one player per script channel.
-func set_loops(loops: Dictionary) -> void:
+func set_loops(loops: Dictionary, levels := {}, settled := false) -> void:
 	for key: int in _loop_players:
-		if not loops.has(key) and not _fading_out.has(key):
+		if not loops.has(key) and (settled or not _fading_out.has(key)) and _loop_players[key].playing:
+			_cancel_fades(key)
 			_loop_players[key].stop()
 	for key: int in loops:
 		var player := _loop_player(key)
 		var stream: AudioStreamOggVorbis = _loop_streams.get(loops[key])
+		var target := int(levels.get(key, 100))
 		if stream == player.stream and player.playing and not _fading_out.has(key):
+			if settled or _loop_targets.get(key) != target:
+				_cancel_fades(key)
+				_loop_targets[key] = target
+				player.volume_linear = target / 100.0
 			continue
-		_cancel_fades(key)
-		player.stop()
-		player.stream = stream
-		if stream == null:
-			continue
-		var level: Dictionary = LOOP_LEVELS.get(loops[key], {})
-		player.volume_linear = 0.0 if level.has("fade") else float(level.get("volume", 1.0))
-		player.play()
-		if level.has("fade"):
-			_fades[key] = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-			_fades[key].tween_property(player, "volume_linear", level.volume, level.fade)
+		if stream != null:
+			play_loop(key, loops[key], target, target, 0.0)
+
+
+## A live SEFadePlay starts a loop using the script's two levels. A restored scene has the target alone.
+func play_loop(key: int, sound: String, target: int, initial: int, seconds: float) -> void:
+	var player := _loop_player(key)
+	_cancel_fades(key)
+	player.stop()
+	player.stream = _loop_streams.get(sound)
+	_loop_targets[key] = target
+	if player.stream == null:
+		return
+	var fading := seconds > 0.0 and initial != target
+	player.volume_linear = float(initial if fading else target) / 100.0
+	player.play()
+	if fading:
+		_fades[key] = create_tween()
+		_ramp_gain(_fades[key], player, initial, target, seconds, true)
 
 
 ## Plays a track of bgm.dat, looping from its loop point; -1 stops the music.
-func set_music(track: int) -> void:
-	if track == _music_track and (track < 0 or _music.playing):
-		return
+## BGMFadePlay supplies an initial level; ordinary state sync doesn't restart the current player.
+func set_music(track: int, start := -1, target := 100, seconds := 0.0) -> bool:
+	if track == _music_track and (track < 0 or (_music.playing and start < 0)):
+		return false
 	_music_track = track
 	if track < 0:
+		_kill_music_tween()
 		if not _fading_out.has(MUSIC_CHANNEL):
 			_music.stop()
-		return
+		return false
 	_cancel_fades(MUSIC_CHANNEL)
 	_kill_music_tween()
-	_music_percent = 100
+	_music_percent = target
 	_music.stop()
 	if track >= _music_rows.size():
 		push_warning("Unknown music track %d" % track)
-		return
+		return false
 	var row: Array = _music_rows[track]
 	var stream := _load_stream("bgm/%s.ogg" % row[0])
 	if stream == null:
-		return
+		return false
 	stream.loop = true
 	# The table's third column reads as the loop point in samples; not verified by ear.
 	stream.loop_offset = float(row[2]) / stream.packet_sequence.sampling_rate
 	_music.stream = stream
 	_music_base = float(row[3]) / 100.0
-	_music.volume_linear = _music_base
+	var fade_in := start >= 0 and start != target and seconds > 0.0
+	_music.volume_linear = _music_base * float(start if fade_in else target) / 100.0
 	_music.play()
+	if fade_in:
+		_music_tween = create_tween()
+		_ramp_gain(_music_tween, _music, start, target, seconds, true, _music_base) # FadePlay always uses mode 1.
+	return _music.playing
+
+
+func playing_music_track() -> int:
+	return _music_track if _music != null and _music.playing else -1
 
 
 ## The level the stage says the music has (a restored state): applied at once unless a fade is on its way to it.
@@ -173,19 +203,23 @@ func set_music_volume(percent: int) -> void:
 		return
 	_kill_music_tween()
 	_music_percent = percent
-	_music.volume_linear = _music_base * percent / 100.0
+	if not _fading_out.has(MUSIC_CHANNEL):
+		_music.volume_linear = _music_base * percent / 100.0
 
 
 ## BGMFade: the music moves to `percent` over `seconds`.
 func fade_music_volume(percent: int, seconds: float) -> void:
 	_kill_music_tween()
 	_music_percent = percent
+	if _fading_out.has(MUSIC_CHANNEL):
+		return # BGMFadeOut already detached the outgoing track from further script level changes.
 	var target := _music_base * percent / 100.0
 	if seconds <= 0.0 or not _music.playing:
 		_music.volume_linear = target
 		return
+	var start := _music_level()
 	_music_tween = create_tween()
-	_music_tween.tween_property(_music, "volume_linear", target, seconds)
+	_ramp_gain(_music_tween, _music, start, percent, seconds, percent >= start, _music_base)
 
 
 func _kill_music_tween() -> void:
@@ -199,12 +233,56 @@ func fade_out(channel: int, seconds: float) -> void:
 	if player == null or not player.playing:
 		return
 	_cancel_fades(channel)
+	if channel == MUSIC_CHANNEL:
+		_kill_music_tween()
+		_music_track = -1 # A new BGM can start even if it has the same name as the one fading out.
+		if seconds <= 0.0:
+			player.stop()
+			return
 	var tween := create_tween()
 	_fading_out[channel] = tween
-	tween.tween_property(player, "volume_linear", 0.0, seconds)
+	var base := _music_base if channel == MUSIC_CHANNEL else 1.0
+	var initial := roundi(player.volume_linear * 100.0 / base) if base > 0.0 else 0
+	_ramp_gain(tween, player, initial, 0, seconds, false, base)
 	tween.tween_callback(func() -> void:
 		player.stop()
 		_fading_out.erase(channel))
+
+
+## Freeze the story, not its outgoing audio. FadeAll releases BGM, SE and character voice.
+func fade_for_exit(seconds: float) -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	fade_out(MUSIC_CHANNEL, seconds)
+	for channel: int in _loop_players:
+		fade_out(channel, seconds)
+	for player: Node in get_children():
+		if player is AudioStreamPlayer and (player == $Effect or player == $Voice or player.is_in_group(&"story_effect")) and player.playing:
+			if seconds <= 0.0:
+				player.stop()
+			else:
+				var tween := player.create_tween()
+				_ramp_gain(tween, player, 100, 0, seconds, false, player.volume_linear)
+				tween.tween_callback(player.stop)
+
+
+func _music_level() -> int:
+	return roundi(_music.volume_linear * 100.0 / _music_base) if _music_base > 0.0 else 0
+
+
+func _ramp_gain(tween: Tween, player: AudioStreamPlayer, start: int, target: int, seconds: float,
+		growing_steps: bool, base := 1.0) -> void:
+	var frames := maxi(roundi(seconds * 60.0), 1)
+	tween.tween_method(_gain_tick.bind(player, start, target, frames, growing_steps, base), 0.0, float(frames), seconds)
+
+
+## CBgm, CSe and CVoice use steps 1, 2, ..., n (mode 1) or n, n-1, ..., 1 (mode 2).
+## The engine truncates the signed change before adding it to the starting percentage.
+func _gain_tick(elapsed: float, player: AudioStreamPlayer, start: int, target: int, frames: int,
+		growing_steps: bool, base: float) -> void:
+	var step := mini(floori(elapsed + 0.00001), frames)
+	var sum := step * (step + 1) if growing_steps else step * (2 * frames - step + 1)
+	var percent := start + int(float((target - start) * sum) / (frames * (frames + 1)))
+	player.volume_linear = base * percent / 100.0
 
 
 func _cancel_fades(channel: int) -> void:
@@ -214,19 +292,30 @@ func _cancel_fades(channel: int) -> void:
 		tweens.erase(channel)
 
 
+func _voice_group(character: int) -> int:
+	return _voice_groups[character] if character >= 0 and character < _voice_groups.size() else -1
+
+
+## Only a playable, enabled voice can replace the current voice or make a line wait for it.
+func can_play_voice(voice: String, character: int) -> bool:
+	return _voices.get(voice) != null and voice_enabled(_voice_group(character))
+
+
 ## Plays a line's voice; the one still playing fades out (FUN_0065e2c0). `character` is the line's
 ## char.dat row: a character whose voice CONFIG turned off says nothing, the others at their own volume.
-func play_voice(voice: String, character := -1) -> void:
+func play_voice(voice: String, character := -1, level := -1) -> bool:
+	if not can_play_voice(voice, character):
+		return false
+	var group := _voice_group(character)
 	fade_voice()
-	var stream: AudioStreamOggVorbis = _voices.get(voice)
-	var group := _voice_groups[character] if character >= 0 and character < _voice_groups.size() else -1
-	if stream == null or not voice_enabled(group):
-		return
-	$Voice.stream = stream
-	$Voice.pitch_scale = 1.0 + clampf(float(_settings.value("voice_speed")), 0.0, 100.0) * 0.02
+	$Voice.stream = _voices[voice]
+	VoiceTempo.apply($Voice, float(_settings.value("voice_speed")))
 	var own := 100.0 if group < 0 else float(_settings.value("speaker_volume_%d" % (SPEAKER_CARD + group), 100))
-	$Voice.volume_linear = voice_percent / 100.0 * clampf(own, 0.0, 100.0) / 100.0
+	_playing_voice_percent = voice_percent if level < 0 else level
+	$Voice.volume_linear = _playing_voice_percent / 100.0 * clampf(own, 0.0, 100.0) / 100.0
 	$Voice.play()
+	voice_started.emit($Voice)
+	return true
 
 
 ## CONFIG's voice switch of a char.dat voice group (rows 324 on, 325 off).
@@ -241,17 +330,20 @@ func fade_voice() -> void:
 		old.stop()
 		return
 	var fresh := AudioStreamPlayer.new()
-	fresh.bus = old.bus
+	fresh.bus = &"CharacterVoice" # the old voice may still have its own tempo effect
 	old.name = "VoiceLeaving"
 	fresh.name = "Voice"
 	add_child(fresh)
 	var tween := old.create_tween()
-	tween.tween_property(old, "volume_linear", 0.0, VOICE_FADE_FRAMES / 60.0)
+	# The CVoice counter falls in integer script percentages (FUN_0063fe90, mode 2).
+	var base := old.volume_linear * 100.0 / _playing_voice_percent if _playing_voice_percent > 0 else 0.0
+	_ramp_gain(tween, old, _playing_voice_percent, 0, VOICE_FADE_FRAMES / 60.0, false, base)
 	tween.tween_callback(old.queue_free)
 
 
 func stop_voice() -> void:
 	$Voice.stop()
+	VoiceTempo.clear($Voice)
 	for player: Node in get_children():
 		if player is AudioStreamPlayer and player.name.begins_with("VoiceLeaving"):
 			player.queue_free()
@@ -272,13 +364,22 @@ func voice_position_ms() -> int:
 	return roundi($Voice.get_playback_position() * 1000.0) if $Voice.playing else -1
 
 
+## Progress within the active voice only; an outgoing voice on its own fade is not counted.
+func voice_fraction() -> float:
+	var voice: AudioStreamPlayer = $Voice
+	if not voice.playing or voice.stream == null:
+		return -1.0
+	var duration := voice.stream.get_length()
+	return clampf(voice.get_playback_position() / duration, 0.0, 1.0) if duration > 0.0 else -1.0
+
+
 func seek_voice(milliseconds: int) -> void:
 	if $Voice.playing:
 		$Voice.seek(milliseconds / 1000.0)
 
 
 ## One-shot sounds overlap, each on its own player.
-func play_effect(sound: String) -> void:
+func play_effect(sound: String, volume := 100) -> void:
 	var stream: AudioStream = _effects.get(sound)
 	if stream == null:
 		return
@@ -290,6 +391,7 @@ func play_effect(sound: String) -> void:
 		player.finished.connect(player.queue_free)
 		add_child(player)
 	player.stream = stream
+	player.volume_linear = volume / 100.0
 	player.play()
 
 
@@ -308,6 +410,13 @@ func _loop_player(key: int) -> AudioStreamPlayer:
 		add_child(player)
 		_loop_players[key] = player
 	return _loop_players[key]
+
+
+func _script_sample(name: String, voice := false) -> AudioStream:
+	var stream := Samples.load_sample(_root, name, voice)
+	if stream == null:
+		push_warning("Missing story sample: " + name)
+	return stream
 
 
 func _load_stream(relative: String) -> AudioStream:

@@ -93,6 +93,10 @@ func run(cue: Dictionary, composed: bool, camera: Vector2) -> void:
 					if shake.period > 0 and shake.size != 0:
 						entry["shake"] = shake
 				else:
+					# An immediate shake replaces the native object descriptor, even
+					# when it is a zero-size stop with a finite wait.
+					if not cue.queued:
+						entry.erase("shake")
 					shake.merge({"from": 0, "to": 0, "frames": int(cue.total), "elapsed": 0.0, "ease": 0})
 					_queue(entry, "shake", shake, cue.queued)
 

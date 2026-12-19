@@ -4,19 +4,23 @@ extends Control
 signal control_pressed(sequence: int)
 signal slot_requested(slot: int, save: bool)
 signal slot_lock_requested(slot: int)
+signal slot_failed(key: String, slot: int)
 signal speed_closed
 
 const Assets := preload("res://presentation/game_assets.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const Table := preload("res://config/button_table.gd")
 const Settings := preload("res://config/settings.gd")
+const SavePanelArt := preload("res://presentation/save_panel_art.gd")
+const NewBadge := preload("res://presentation/new_save_badge.gd")
+const Saves := preload("res://story/story_saves.gd")
 const SaveCards := preload("res://story/story_save_cards.gd")
 const Feedback := preload("res://presentation/button_feedback.gd")
 const PcHelp := preload("res://presentation/pc_help.gd")
 const QuickConfig := preload("res://presentation/quick_config_art.gd")
 const BarMotion := preload("res://presentation/bar_motion.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
-enum PanelButton { NONE, CONTROL, SAVE, QUICK }
+enum PanelButton { NONE, CONTROL, SAVE, QUICK, SAVE_PIN }
 const SCREEN := Vector2(1920, 1080)
 const CONTROL_ROWS := [4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18]
 const CONTROL_Y := 1043.0
@@ -27,9 +31,50 @@ const QUICK_VALUES := QuickConfig.OPTIONS
 const QUICK_DEFAULTS := QuickConfig.DEFAULTS
 const SAVE_X := 1875.0
 const SAVE_ROWS := 12
-const SAVE_PAGES := 10
-const SPEED_ORIGIN := Vector2(1245, 1044)
+const SAVE_PAGES := Saves.TOTAL_SLOTS / SAVE_ROWS
+# Each native mode owns its pin and may still be leaving while the other enters.
+class SpeedBar:
+	var x := 1249
+	var pinned := true
+	var wanted := false
+	var y := 1080
+	var alpha := 0 # 0..256
+	var _from_y := 1080
+	var _from_alpha := 0
+	var _elapsed := 0.0
+	var _ticks := 0
 
+	func advance(show_bar: bool, delta: float, duration: int) -> bool:
+		if wanted != show_bar:
+			wanted = show_bar
+			_from_y = y
+			_from_alpha = alpha
+			_elapsed = 0.0
+			_ticks = duration
+		if _elapsed >= _ticks:
+			return false
+		_elapsed = minf(_ticks, _elapsed + delta * 60.0)
+		var k := floori(_elapsed + 0.00001)
+		y = _from_y + int(((1044 if wanted else 1080) - _from_y) * BarMotion.travel(k, _ticks))
+		alpha = _from_alpha + ((256 if wanted else 0) - _from_alpha) * k / _ticks
+		return true
+
+# Each newly hovered slot owns its opening; the previous slot finishes its own exit.
+class SlotPreview:
+	var slot: int
+	var duration: int
+	var age := 0.0
+	var closing := false
+
+	func _init(id: int, ticks: int) -> void:
+		slot = id
+		duration = ticks
+
+	func opacity() -> float:
+		return floorf(256 * BarMotion.travel(floorf(age + 0.000001), duration)) / 256.0
+
+var _previews: Array[SlotPreview] = []
+var _preview_target := -1
 var _rows: Array
 var _settings: Settings
 var _font: Font
@@ -47,18 +92,25 @@ var _quick_progress := 0.0
 var _quick_focus := -1
 var _save_progress := 0.0
 var _save_focus := -1
+var _touch_rail := PanelButton.NONE # keep the tapped edge open for a second tap, without inventing focus
 var _save_page := 0
 var _save_locked := false
+var _drag_contact := -1 # -1 = mouse, otherwise the owning touch index
 var _slider_drag := -1
 var _speed_key := ""
 var _speed_drag := false
-var _speed_locked := true
+var _speed_bars := {"auto_speed": SpeedBar.new(), "skip_speed": SpeedBar.new()}
 var _help := PcHelp.new()
 var _glow := Control.new()
 var _button := Vector2i.ZERO
 var _glow_button := Vector2i.ZERO
 var _glow_feedback := Feedback.new()
 var _motion_ticks := 8
+var new_icon: Pages
+var _badge: NewBadge
+var _badge_slot := 0
+var _badge_fraction := 0.0
+var _badge_layer := Control.new()
 var save_cards: SaveCards
 
 
@@ -66,6 +118,12 @@ func setup(root: String, language: String, settings: Settings, font: Font) -> bo
 	var table := Table.new().load_table(Localized.table(root, language, "button.dat"))
 	if not table.ok or table.rows.size() <= 89:
 		return false
+	var system := Table.new().load_table(root.path_join("config/system.dat"))
+	if system.ok and not system.rows.is_empty() and system.rows[0].size() > 462:
+		for key: String in _speed_bars:
+			var field := 461 if key == "skip_speed" else 458
+			_speed_bars[key].x = int(system.rows[0][field])
+			_speed_bars[key].pinned = settings.speed_bar_pins.get(key, bool(system.rows[0][field + 1]))
 	_settings = settings
 	_font = font
 	_rows = table.rows
@@ -77,7 +135,7 @@ func setup(root: String, language: String, settings: Settings, font: Font) -> bo
 	_quick = QuickConfig.new(_rows, quick_art, _slider)
 	_speed = load_atlas(root, "speedcontrolbar", language)
 	_save = load_atlas(root, "save", language)
-	_help.setup(root, font)
+	_help.setup(root, font, settings)
 	queue_redraw()
 	return _control != null and _quick != null and _slider != null and _save != null and _speed != null
 
@@ -89,6 +147,9 @@ func _ready() -> void:
 	_glow.material = additive
 	_glow.draw.connect(_draw_glow)
 	add_child(_glow)
+	_badge_layer.mouse_filter = MOUSE_FILTER_IGNORE
+	_badge_layer.draw.connect(_draw_new_badge)
+	add_child(_badge_layer)
 	_help.name = "Help"
 	add_child(_help)
 
@@ -116,34 +177,73 @@ static func atlas_pictures(root: String, name: String, language: String) -> Arra
 func set_obscured(obscured: bool) -> void:
 	set_process(not obscured)
 	if obscured:
+		release_pointer()
+		_save_focus = -1
+		_preview_target = -1
+		_previews.clear()
+		queue_redraw()
 		_help.hide()
+
+
+## The operating system or an overlay can take the release event; abandon only contact-owned state.
+func release_pointer() -> void:
+	_pointer = Vector2(-1, -1)
+	_touch_rail = PanelButton.NONE
+	_slider_drag = -1
+	_speed_drag = false
+
+
+func _point_at(point: Vector2, touch: bool) -> void:
+	_pointer = point
+	_control_focus = -1
+	_quick_focus = -1
+	_save_focus = -1
+	if not touch:
+		_touch_rail = PanelButton.NONE
+	elif _touch_rail == PanelButton.CONTROL and not _on_control_edge(point):
+		_touch_rail = PanelButton.NONE
+	elif _touch_rail == PanelButton.QUICK and not QUICK_AREA.has_point(point):
+		_touch_rail = PanelButton.NONE
+	elif _touch_rail == PanelButton.SAVE and point.x < SAVE_X:
+		_touch_rail = PanelButton.NONE
+
+
+func _on_control_edge(point: Vector2) -> bool:
+	return point.x >= 817.0 and point.x < (SAVE_X if _save_enabled() else SCREEN.x) \
+		and point.y >= CONTROL_EDGE and point.y < SCREEN.y
 
 
 func _process(delta: float) -> void:
 	_motion_ticks = BarMotion.ticks(float(_settings.value("menu_animation_speed", 50)))
 	var duration := _motion_ticks / 60.0
 	var step := minf(delta, duration / 4.0) / duration
-	var hovered := _pointer.x >= 817.0 and _pointer.x < 1920.0 and _pointer.y < SCREEN.y \
-		and _pointer.y >= CONTROL_EDGE \
-		and not (_save_enabled() and _pointer.x >= SAVE_X)
+	var hovered := _on_control_edge(_pointer)
 	if not hovered:
 		_prevent_hover = false
-	var target := 1.0 if (_control_locked or _control_focus >= 0 or (hovered and not _prevent_hover)) \
+	var target := 1.0 if (_control_locked or _control_focus >= 0 or ((hovered or _touch_rail == PanelButton.CONTROL) and not _prevent_hover)) \
 		else 0.0
 	if not _speed_key.is_empty():
 		target = 0.0
 	var control_next := move_toward(_control_progress, target, step)
 	var quick_hover := QUICK_AREA.has_point(_pointer) and (_quick_progress > 0 or _pointer.x < 18)
-	var quick_open := _quick_enabled() and (quick_hover or _quick_focus >= 0 or _slider_drag >= 0)
+	var quick_open := _quick_enabled() and (quick_hover or _quick_focus >= 0 or _slider_drag >= 0 or _touch_rail == PanelButton.QUICK)
 	var quick_next := move_toward(_quick_progress, float(quick_open), step)
 	var save_hover := _pointer.x < SCREEN.x and _pointer.x >= SAVE_X
-	var save_open := _save_enabled() and (save_hover or _save_focus >= 0 or _save_locked)
+	var save_open := _save_enabled() and (save_hover or _save_focus >= 0 or _touch_rail == PanelButton.SAVE or _save_locked)
 	var save_next := move_toward(_save_progress, float(save_open), step)
 	if control_next != _control_progress or quick_next != _quick_progress or save_next != _save_progress:
 		_control_progress = control_next
 		_quick_progress = quick_next
 		_save_progress = save_next
 		queue_redraw()
+	for key: String in _speed_bars:
+		var bar: SpeedBar = _speed_bars[key]
+		var over_edge := Rect2(bar.x, 1044, SCREEN.x - bar.x, 36).has_point(_pointer)
+		var show_bar := key == _speed_key and (bar.pinned or _speed_drag or over_edge)
+		if bar.advance(show_bar, delta, _motion_ticks):
+			queue_redraw()
+	_update_preview(delta)
+	_update_badge(delta)
 	_update_feedback(delta)
 
 
@@ -153,8 +253,20 @@ func handle_event(event: InputEvent) -> bool:
 		_slider_drag = -1
 	if not _save_enabled():
 		_save_focus = -1
+	if event is InputEventMouse or event is InputEventScreenDrag or event is InputEventScreenTouch:
+		var contact: int = event.index if event is InputEventScreenDrag or event is InputEventScreenTouch else -1
+		if (_slider_drag >= 0 or _speed_drag) and contact != _drag_contact:
+			return true
+		if event is InputEventScreenTouch and event.canceled:
+			release_pointer()
+			return true
+		if event is InputEventScreenTouch or event is InputEventMouseButton:
+			if event.pressed and _is_primary(event):
+				_drag_contact = contact
 	if event is InputEventMouseMotion or event is InputEventScreenDrag:
-		_pointer = make_input_local(event).position * SCREEN / size
+		_point_at(make_input_local(event).position * SCREEN / size, event is InputEventScreenDrag)
+		if event is InputEventScreenDrag and _pointer.x >= SAVE_X:
+			_touch_rail = PanelButton.SAVE
 		if _slider_drag >= 0:
 			_set_slider(_slider_drag, _pointer.x)
 		if _speed_drag:
@@ -164,9 +276,12 @@ func handle_event(event: InputEvent) -> bool:
 	if event is InputEventMouseButton or event is InputEventScreenTouch:
 		var point: Vector2 = make_input_local(event).position * SCREEN / size
 		var preview := preview_slot()
+		_point_at(point, event is InputEventScreenTouch)
+		if event is InputEventScreenTouch and not event.pressed:
+			_pointer = Vector2(-1, -1)
+		queue_redraw()
 		if event.pressed and preview > 0 and _preview_rect(preview).has_point(point):
 			return true
-		_pointer = point
 		if not event.pressed:
 			var was_dragging := _slider_drag >= 0 or _speed_drag
 			_slider_drag = -1
@@ -174,13 +289,15 @@ func handle_event(event: InputEvent) -> bool:
 			return was_dragging
 		if not Rect2(Vector2.ZERO, SCREEN).has_point(point):
 			return false
-		if _speed_visible() and Rect2(SPEED_ORIGIN, Vector2(440, 36)).has_point(point):
+		var bar: SpeedBar = _speed_bars.get(_speed_key)
+		if bar != null and bar.alpha > 0 and Rect2(bar.x, bar.y, 440, 36).has_point(point):
 			if _is_primary(event):
-				var x := point.x - SPEED_ORIGIN.x
+				var x := point.x - bar.x
 				if x >= 390:
 					speed_closed.emit()
 				elif x >= 336:
-					_speed_locked = not _speed_locked
+					bar.pinned = not bar.pinned
+					_settings.speed_bar_pins[_speed_key] = bar.pinned
 				elif x >= 68 and x <= 266:
 					_speed_drag = true
 					_change_speed(point.x)
@@ -190,25 +307,24 @@ func handle_event(event: InputEvent) -> bool:
 			if _save_progress >= 0.8:
 				_save_clicked(event, point.y)
 			elif event is InputEventScreenTouch:
-				_focus_side(1)
+				_touch_rail = PanelButton.SAVE
 			queue_redraw()
 			return true
 		if _quick_enabled() and QUICK_AREA.has_point(point) and (_quick_progress > 0 or point.x < 18):
 			if _quick_progress >= 0.8 and _is_primary(event):
 				_quick_clicked(point)
 			elif event is InputEventScreenTouch:
-				_focus_side(-1)
+				_touch_rail = PanelButton.QUICK
 			queue_redraw()
 			return true
-		var in_panel := point.x >= 817 and point.y >= CONTROL_EDGE and point.y < SCREEN.y
-		if in_panel and _speed_key.is_empty():
+		if _on_control_edge(point) and _speed_key.is_empty():
 			if _control_progress >= 0.8 and _is_primary(event):
 				for index in CONTROL_ROWS.size():
 					if _control_bounds(index).has_point(point):
 						_activate(index)
 						break
 			elif event is InputEventScreenTouch:
-				_control_focus = 0
+				_touch_rail = PanelButton.CONTROL
 			queue_redraw()
 			return true
 		return false
@@ -221,6 +337,8 @@ func handle_event(event: InputEvent) -> bool:
 		_focus_side(1)
 		return true
 	if event.is_action_pressed("ui_down") and _control_focus == -1 and _speed_key.is_empty():
+		_pointer = Vector2(-1, -1)
+		_touch_rail = PanelButton.NONE
 		_control_focus = 0
 	elif _control_focus == -1:
 		return false
@@ -251,6 +369,8 @@ func _save_enabled() -> bool:
 
 
 func _focus_side(direction: int) -> void:
+	_pointer = Vector2(-1, -1)
+	_touch_rail = PanelButton.NONE
 	_quick_focus = 0 if direction < 0 else -1
 	_save_focus = 1 if direction > 0 else -1
 	_control_focus = -1
@@ -329,12 +449,8 @@ func set_speed_mode(key: String) -> void:
 	queue_redraw()
 
 
-func _speed_visible() -> bool:
-	return not _speed_key.is_empty() and (_speed_locked or _speed_drag or _pointer.y >= SPEED_ORIGIN.y)
-
-
 func _change_speed(x: float) -> void:
-	var value := 100.0 * (x - SPEED_ORIGIN.x - 80.0) / 173.0
+	var value := 100.0 * (x - float(_speed_bars[_speed_key].x) - 80.0) / 173.0
 	_settings.set_value(_speed_key, clampi(roundi(value), 0, 100))
 
 
@@ -348,9 +464,15 @@ func _save_clicked(event: InputEvent, y: float) -> void:
 			if slot > 0 and slot <= SAVE_ROWS:
 				var absolute := _save_page * SAVE_ROWS + slot
 				if event.button_index == MOUSE_BUTTON_MIDDLE:
-					slot_lock_requested.emit(absolute)
+					if absolute >= Saves.AUTO_FIRST:
+						slot_failed.emit("MSG_SAVE_CANT_REMOVE_PROTECT", 0)
+					else:
+						slot_lock_requested.emit(absolute)
 				else:
-					slot_requested.emit(absolute, false)
+					if save_cards != null and not save_cards.store.peek(absolute).has("snapshot"):
+						slot_failed.emit("MSG_SAVE_NOTFOUND_SAVENO", absolute)
+					else:
+						slot_requested.emit(absolute, false)
 			return
 		if event.button_index != MOUSE_BUTTON_LEFT:
 			return
@@ -380,7 +502,11 @@ func _save_activate(item: int) -> void:
 			_save_locked = not _save_locked
 		_:
 			if item > 0 and item <= SAVE_ROWS:
-				slot_requested.emit(_save_page * SAVE_ROWS + item, true)
+				var slot := _save_page * SAVE_ROWS + item
+				if _protected(slot):
+					slot_failed.emit("MSG_SAVE_PROTECT", 0)
+				else:
+					slot_requested.emit(slot, true)
 
 
 func _scroll_save(direction: int) -> void:
@@ -390,7 +516,7 @@ func _scroll_save(direction: int) -> void:
 func preview_slot() -> int:
 	if not _save_enabled() or _save_progress < 0.8:
 		return -1
-	var slot := _save_item(_pointer.y) if _pointer.x >= SAVE_X else _save_focus
+	var slot := _save_item(_pointer.y) if _pointer.x >= SAVE_X and _pointer.x < SCREEN.x else _save_focus
 	return _save_page * SAVE_ROWS + slot if slot > 0 and slot <= SAVE_ROWS else -1
 
 
@@ -421,6 +547,8 @@ func _activate(index: int) -> void:
 
 
 func _dismiss_controls() -> void:
+	if _touch_rail == PanelButton.CONTROL:
+		_touch_rail = PanelButton.NONE
 	_control_focus = -1
 	_prevent_hover = true
 
@@ -448,10 +576,23 @@ func _draw() -> void:
 		_draw_quick()
 	if _control_progress > 0:
 		_draw_control()
-	if _speed_visible():
-		_draw_speed()
+	for key: String in _speed_bars:
+		var bar: SpeedBar = _speed_bars[key]
+		if bar.alpha > 0:
+			_draw_speed(key, bar)
 	if _save_progress > 0:
 		_draw_save()
+	if save_cards != null:
+		var outer := Transform2D(0.0, size / SCREEN, 0.0, Vector2.ZERO)
+		for preview in _previews:
+			save_cards.draw_card(self, preview.slot, _preview_rect(preview.slot).position, true,
+				false, preview.opacity(), false, outer)
+		save_cards.finish_pictures(self)
+
+
+## Stock bar buttons use their first sequence when pinned and their second when free.
+static func _pin_sequence(row: Array, pinned: bool) -> int:
+	return int(row[3] if pinned else row[4])
 
 
 func _draw_control() -> void:
@@ -462,7 +603,7 @@ func _draw_control() -> void:
 	draw_set_transform(Vector2.ZERO, 0, scale)
 	for index in CONTROL_ROWS.size():
 		var row: Array = _rows[CONTROL_ROWS[index]]
-		var sequence: int = row[4] if row[3] == 1 and _control_locked else row[3]
+		var sequence := _pin_sequence(row, _control_locked) if CONTROL_ROWS[index] == 4 else int(row[3])
 		var point := origin + Vector2(row[0], row[1])
 		_control.draw_page(self, _control.first_page(sequence), point, 1)
 
@@ -471,15 +612,26 @@ func _draw_quick() -> void:
 	_quick.draw_panel(self, _quick_origin(), _settings)
 
 
-func _draw_speed() -> void:
-	var skip := _speed_key == "skip_speed"
-	var option := 5 if skip else 2
-	var value := float(_settings.value(_speed_key, 50))
-	_speed.draw_page(self, _speed.first_page(int(skip)), SPEED_ORIGIN, 1)
-	_speed.draw_page(self, _speed.first_page(option if _speed_locked else option + 1),
-		SPEED_ORIGIN + Vector2(336, 0), 1)
-	_speed.draw_page(self, _speed.first_page(option + 2), SPEED_ORIGIN + Vector2(390, 0), 1)
-	_slider.draw_page(self, _slider.first_page(0), SPEED_ORIGIN + Vector2(80 + 173 * value / 100, 19), 1)
+func _draw_speed(key: String, bar: SpeedBar) -> void:
+	var skip := key == "skip_speed"
+	var row := 76 if skip else 72
+	var origin := Vector2(bar.x, bar.y)
+	var opacity := bar.alpha / 256.0
+	_speed.draw_page(self, _speed.first_page(int(skip)), origin, opacity)
+	for i in 2:
+		var button: Array = _rows[row + i]
+		var sequence := _pin_sequence(button, bar.pinned) if i == 0 else int(button[3])
+		_speed.draw_page(self, _speed.first_page(sequence), origin + Vector2(button[0], button[1]), opacity)
+	var slider: Array = _rows[row + 2]
+	var value := float(_settings.value(key, 50))
+	_slider.draw_page(self, _slider.first_page(0),
+		origin + Vector2(slider[0] + slider[2] * value / 100, slider[1]), opacity)
+
+
+func _draw_save_pin(canvas: CanvasItem) -> void:
+	var row: Array = _rows[42]
+	var point := Vector2(_save_x() + row[0], row[1])
+	_save.draw_page(canvas, _save.first_page(_pin_sequence(row, _save_locked)), point, 1)
 
 
 func _draw_save() -> void:
@@ -487,20 +639,68 @@ func _draw_save() -> void:
 	_save.draw_page(self, _save.first_page(0), origin + Vector2(0, 45), 1)
 	_save.draw_page(self, _save.first_page(40), origin + Vector2(5, 10), 1)
 	_save.draw_page(self, _save.first_page(41), origin + Vector2(5, 983), 1)
-	_save.draw_page(self, _save.first_page(42 if _save_locked else 43), origin + Vector2(5, 1040), 1)
-	var preview := preview_slot()
+	_draw_save_pin(self)
 	for index in SAVE_ROWS:
 		var slot := _save_page * SAVE_ROWS + index + 1
 		var y: float = _rows[21 + index][1]
 		var point := origin + Vector2(5, y)
-		_save.draw_page(self, _save.first_page(1), point, 1)
-		var label := str(slot)
-		var width := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-		draw_string(_font, point + Vector2(20 - width / 2, 44), label,
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color("#f383a6"))
-	if preview > 0:
-		save_cards.draw_card(self, preview, _preview_rect(preview).position, true, false, 1.0, false,
-			Transform2D(0.0, size / SCREEN, 0.0, Vector2.ZERO))
+		SavePanelArt.draw(self, _save, point, slot, _protected(slot))
+
+
+func _update_preview(delta: float) -> void:
+	var target := preview_slot()
+	if target != _preview_target:
+		if not _previews.is_empty():
+			_previews.back().closing = true
+		if target > 0:
+			_previews.append(SlotPreview.new(target, _motion_ticks))
+		_preview_target = target
+	if _previews.is_empty() or (_previews.size() == 1 and not _previews[0].closing
+			and _previews[0].age >= _previews[0].duration):
+		return
+	for i in range(_previews.size() - 1, -1, -1):
+		var preview := _previews[i]
+		var before := preview.age
+		preview.age = clampf(before + delta * (-60 if preview.closing else 60), 0, preview.duration)
+		if preview.closing and preview.age <= 0:
+			_previews.remove_at(i)
+			queue_redraw()
+		elif before != preview.age:
+			queue_redraw()
+
+
+func _update_badge(delta: float) -> void:
+	var target := 0
+	if (_save_progress == 1.0 and new_icon != null and save_cards != null
+			and _settings.value("option_150", 150) == 150):
+		var latest := save_cards.store.newest_slot()
+		if latest > 0 and (latest - 1) / SAVE_ROWS == _save_page:
+			target = latest
+	if _badge == null:
+		if target == 0:
+			return
+		_badge = NewBadge.new(_motion_ticks)
+		_badge_slot = target
+		_badge_fraction = 0.0
+	_badge_fraction += delta * 60.0
+	var frames := floori(_badge_fraction + 0.000001)
+	if frames == 0:
+		return
+	_badge_fraction -= frames
+	_badge.advance(frames, target == _badge_slot)
+	if _badge.level == 0:
+		_badge = null
+	_badge_layer.queue_redraw()
+
+
+func _draw_new_badge() -> void:
+	if _badge == null or new_icon == null:
+		return
+	var row: Array = _rows[21 + (_badge_slot - 1) % SAVE_ROWS]
+	var point := Vector2(_save_x() + int(row[0]) + 22,
+		int(row[1]) + 34 + NewBadge.offset(_badge.tick))
+	_badge_layer.draw_set_transform(Vector2.ZERO, 0, size / SCREEN)
+	new_icon.draw_page(_badge_layer, new_icon.first_page(0), point, _badge.opacity())
 
 
 func save_atlas() -> Pages:
@@ -508,6 +708,7 @@ func save_atlas() -> Pages:
 
 
 func _update_feedback(delta: float) -> void:
+	var was_lit := _glow_feedback.progress > 0
 	var choice := _focused_button()
 	if choice != _button:
 		_button = choice
@@ -519,11 +720,13 @@ func _update_feedback(delta: float) -> void:
 		var bounds := _control_bounds(_button.y) if control else _quick.bounds(_button.y, _quick_origin())
 		var row: int = CONTROL_ROWS[_button.y] if control else 80 + _button.y
 		var scale := size / SCREEN
-		_help.present(_rows[row][6], Rect2(bounds.position * scale, bounds.size * scale), size)
+		_help.present(_rows[row][6], Rect2(bounds.position * scale, bounds.size * scale), size, row)
 	else:
 		_help.hide()
 	_glow_feedback.advance(delta, _button.x != PanelButton.NONE)
-	_glow.queue_redraw()
+	# Clear the last lit frame, then leave the empty canvas alone.
+	if was_lit or _glow_feedback.progress > 0:
+		_glow.queue_redraw()
 
 
 func _focused_button() -> Vector2i:
@@ -532,6 +735,10 @@ func _focused_button() -> Vector2i:
 	var slot := preview_slot()
 	if slot > 0:
 		return Vector2i(PanelButton.SAVE, (slot - 1) % SAVE_ROWS)
+	if _save_enabled() and _save_progress > 0.8:
+		var item := _save_item(_pointer.y) if _pointer.x >= SAVE_X and _pointer.x < SCREEN.x else _save_focus
+		if item == SAVE_ROWS + 2:
+			return Vector2i(PanelButton.SAVE_PIN, 0)
 	if _quick_progress > 0.8:
 		var origin := _quick_origin()
 		for index in QUICK_KEYS.size():
@@ -563,13 +770,18 @@ func _draw_glow() -> void:
 			if _control_progress <= 0.8:
 				return
 			var row: Array = _rows[CONTROL_ROWS[index]]
-			var sequence: int = row[4] if row[3] == 1 and _control_locked else row[3]
+			var sequence := _pin_sequence(row, _control_locked) if CONTROL_ROWS[index] == 4 else int(row[3])
 			_control.draw_page(_glow, _control.first_page(sequence), _control_origin() + Vector2(row[0], row[1]), 1)
+		PanelButton.SAVE_PIN:
+			if _save_progress > 0.8:
+				_draw_save_pin(_glow)
 		PanelButton.SAVE:
 			if _save_progress <= 0.8:
 				return
-			var label := str(_save_page * SAVE_ROWS + index + 1)
+			var slot := _save_page * SAVE_ROWS + index + 1
 			var point := Vector2(_save_x() + 5, float(_rows[21 + index][1]))
-			var width := _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-			_glow.draw_string(_font, point + Vector2(20 - width / 2, 44), label,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 24)
+			SavePanelArt.draw(_glow, _save, point, slot, _protected(slot))
+
+
+func _protected(slot: int) -> bool:
+	return save_cards.store.manual_write_protected(slot) if save_cards != null else slot >= Saves.AUTO_FIRST

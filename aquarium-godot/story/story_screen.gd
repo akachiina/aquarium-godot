@@ -1,15 +1,21 @@
 extends Control
 ## The story, drawn with the installed game's presentation assets. The runner says where it is.
 
+signal exit_requested
 signal config_requested
 signal title_requested
 ## The script itself went back to the title (LoadScript "Title.bin"): no question to the player.
 signal story_ended
+signal previous_start(target: Dictionary, history: Array)
 ## Quicksave (true) or Quickload (false), asked by a shortcut; the app owns the slots' confirmation and the load.
 signal quick_requested(save: bool)
+signal save_feedback(kind: String)
+signal save_menu_feedback(save: bool, play_select: bool)
 signal system_requested(command: int, pressed: bool)
 signal suspend_requested
 signal slot_requested(slot: int, save: bool, edge: bool)
+
+const PerfCapture := preload("res://diagnostics/performance_capture.gd")
 
 const Assets := preload("res://presentation/game_assets.gd")
 const Table := preload("res://config/button_table.gd")
@@ -17,6 +23,9 @@ const TouchGestures := preload("res://story/touch_gestures.gd")
 const Settings := preload("res://config/settings.gd")
 const Library := preload("res://story/story_library.gd")
 const Runner := preload("res://story/story_runner.gd")
+const BackHistory := preload("res://story/story_back_history.gd")
+const InfoMessage := preload("res://presentation/system_notice.gd")
+const UiSounds := preload("res://presentation/ui_sounds.gd")
 const Lookahead := preload("res://story/story_lookahead.gd")
 const RUSH_MSEC := 500 # advances closer than this are a reader in a hurry
 const SpritePages := preload("res://presentation/sprite_pages.gd")
@@ -31,6 +40,10 @@ const Visuals := preload("res://story/story_visuals.gd")
 const Stage := preload("res://story/story_stage.gd")
 const StageView := preload("res://story/story_stage_view.gd")
 const Message := preload("res://story/story_message.gd")
+const TimeGauge := preload("res://story/story_time_gauge.gd")
+const BgmName := preload("res://story/story_bgm_name.gd")
+const MessageIcons := preload("res://story/message_icons.gd")
+const SequentialFade := preload("res://presentation/sequential_fade.gd")
 const DialogueView := preload("res://story/dialogue_view.gd")
 const Choice := preload("res://story/story_choice.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
@@ -41,9 +54,12 @@ const HELD_WORK_USEC := 12000
 
 var _settings: Settings
 var _asset_root := ""
-var _language := ""
+var _ui_language := ""
 var _save_cards: SaveCards
 var _font: Font
+var _bgm_name: BgmName
+var _bgm_menu_open := false
+var _message_icons: MessageIcons
 var _dialogue := DialogueView.new()
 var _visuals := Visuals.new()
 var _message_window := SpritePages.new()
@@ -53,6 +69,14 @@ var _upcoming := {} # what the next advance would bring
 var progress := Progress.new()
 ## Where a new story begins: the opening, or the additional episode.
 var first_scene := Library.FIRST_SCENE
+## Null keeps the pre-existing behavior for saves without a native checkpoint history.
+var back_history: Variant = null
+var previous_info := ""
+var _info: InfoMessage
+var _failure_sounds: UiSounds
+var opening_crossfade := -1 # the opening menu has already waited for this cue
+## Loading an existing slot restores its beat without running the first beat of a new game.
+var begin_on_ready := true
 ## The keyboard commands of CONFIG's assignment page, as the original ships them (keycommand.dat).
 var key_defaults: Array = []
 ## True while the story is an event replayed from BONUS: it writes nothing to the global progress and takes no
@@ -63,12 +87,17 @@ const JUMP_LIMIT := 5000
 var _event_autosave := false # AutoSave(0) was reached: it is taken once the first message of the event is up
 var _marked := {} # the line ids already given to the progress
 var _read_check := true # 0x88 / 0x89: lines shown while it is off are not marked as read
+var _viewed_line := false
+var _rule_page := -1
+var _rule_origin := Vector2.ZERO
+var _rule_alpha: Dictionary[int, float] = {}
+var _rule_fading := false
+var _rule_snap := false
 ## True while the screen asked for is still being built: nothing advances until it can be whole.
 var waiting := false
 var _under_config := false # CONFIG is open over the story
 var _under_menu := false # the app's SAVE/LOAD is open over the story
 var _after_wait := Callable()
-var _wait_pictures: Array = []
 var _unshown := false # the runner has moved to a line the screen does not show yet
 var _lookahead: Lookahead
 var _last_advance_msec := -100000
@@ -87,6 +116,7 @@ var _message := Message.new()
 var _message_instant := true # the next drawing shows the window without animating it
 var _speed_mode := ""
 var _skip_scope := "" # "", "viewed" or "all": what a command forced on skipping
+var _hold_fast := false
 var _hold_skip := false # skipping lasts while the command's key or button is held
 var _speed_bar := "" # the mode whose bar the panels show: none while a menu waits
 var _stick := 0 # the direction the controller stick is held in
@@ -95,7 +125,13 @@ var _stage := Stage.new()
 var _view: StageView
 var _choice := Choice.new()
 var _saves: Saves
+var _voice_gauge: TimeGauge
+var _auto_gauge: TimeGauge
+var _auto_wait_limit := 1.0
 var _voice_pending := false
+var _voice_epoch := 0
+var _backlog_voice_epoch := -1
+var _line_voice_started := false # belongs to this beat, even after the clip finishes
 var _title_pending := false # the story's last cues are playing; the title screen follows
 var _after_pending := false # the held line's trailing cues have not started
 var _trailing := false # cues run while the line stays on screen
@@ -124,10 +160,10 @@ static func pictures(root: String, language: String) -> Array:
 		func(picture: String) -> String: return "system/" + picture)
 
 
-func setup(assets: Assets, settings: Settings, language: String, saves: Saves) -> bool:
+func setup(assets: Assets, settings: Settings, language: String, saves: Saves, ui_language := "") -> bool:
 	_settings = settings
 	_asset_root = assets.root
-	_language = language
+	_ui_language = language if ui_language.is_empty() else ui_language
 	if not _load_font(assets.root):
 		return false
 	if not _visuals.setup(assets.root) or not _message_window.open(assets.root.path_join("system/messagewindow.spm")):
@@ -150,17 +186,21 @@ func setup(assets: Assets, settings: Settings, language: String, saves: Saves) -
 	_dialogue.voice_clock = func() -> int:
 		return $Audio.voice_position_ms() if not str(_line().get("voice", "")).is_empty() else -1
 	_dialogue.voice_seek = func(milliseconds: int) -> void: $Audio.seek_voice(milliseconds)
-	var confirmation_atlas := StoryPanels.load_atlas(assets.root, "checkwindow", language)
-	var table := _load_buttons(language)
+	var confirmation_atlas := StoryPanels.load_atlas(assets.root, "checkwindow", _ui_language)
+	var table := _load_buttons(_ui_language)
 	if confirmation_atlas == null or not table.ok or table.rows.size() < 145:
 		return false
 	$Confirmation.setup(confirmation_atlas, table.rows.slice(142, 145))
 	$Confirmation.answered.connect(_answer_confirmation)
+	$Confirmation.visibility_changed.connect(_sync_panel_coverage)
 	$Audio.setup(assets.root, settings)
 	_lookahead = Lookahead.new(_visuals, $Audio, _dialogue.glyphs, ink_of)
 	_stage.sound_requested.connect($Audio.play_effect)
+	_stage.script_voice_requested.connect($Audio.play_voice)
+	_stage.loop_requested.connect($Audio.play_loop)
 	_stage.fade_out_requested.connect($Audio.fade_out)
 	_stage.music_volume_requested.connect($Audio.fade_music_volume)
+	_stage.music_fade_play_requested.connect(_play_music_fade)
 	_view = StageView.new()
 	_view.setup(_stage, _visuals)
 	add_child(_view)
@@ -177,55 +217,51 @@ func setup(assets: Assets, settings: Settings, language: String, saves: Saves) -
 	_choice.hide()
 	add_child(_choice)
 	move_child(_choice, 1)
-	if not $Panels.setup(assets.root, language, settings, _font):
+	if not $Panels.setup(assets.root, _ui_language, settings, _font):
 		return false
-	_save_cards = SaveCards.new($Panels.save_atlas(), saves, _font, _visuals, language)
+	_save_cards = SaveCards.new($Panels.save_atlas(), saves, _font, _visuals, _ui_language)
 	$Panels.save_cards = _save_cards
 	$SaveMenu.lock_requested.connect(saves.toggle_lock)
 	$Panels.slot_lock_requested.connect(saves.toggle_lock)
-	return $SaveMenu.setup(assets.root, language, table.rows, _save_cards, _settings, _font) \
-		and $SaveMenu.setup_confirmation(assets.root, language) \
-		and $Backlog.setup(assets.root, language, _font, _dialogue, table.rows, _settings)
+	$Panels.slot_failed.connect(_panel_failure)
+	if not $SaveMenu.setup(assets.root, _ui_language, table.rows, _save_cards, _settings, _font):
+		return false
+	$Panels.new_icon = $SaveMenu.shared_assets().new_icon
+	return $SaveMenu.setup_confirmation(assets.root, _ui_language) \
+		and $Backlog.setup(assets.root, _ui_language, _font, _dialogue, table.rows, _settings)
 
 
 func _load_buttons(language: String) -> Dictionary:
 	return Table.new().load_table(Localized.table(_asset_root, language, "button.dat"))
 
 
-func reload_language(language: String) -> void:
-	if language == _language:
+## CONFIG's language changes the menus, not the installed script chosen at START/EXTRA.
+func reload_interface_language(language: String) -> void:
+	if language == _ui_language:
 		return
-	var localized := Runner.new(language)
-	var translated := localized.restore(_runner.snapshot(false))
 	var table := _load_buttons(language)
 	var atlas := StoryPanels.load_atlas(_asset_root, "checkwindow", language)
-	if not translated or not table.ok or atlas == null:
-		push_warning("Could not change the story language to " + language)
+	if not table.ok or atlas == null:
+		push_warning("Could not change the story interface language to " + language)
 		return
 	if not $Panels.setup(_asset_root, language, _settings, _font) \
 			or not $SaveMenu.setup(_asset_root, language, table.rows, _save_cards, _settings, _font) \
-			or not $SaveMenu.setup_confirmation(_asset_root, language):
+			or not $SaveMenu.setup_confirmation(_asset_root, language) \
+			or not $Backlog.setup(_asset_root, language, _font, _dialogue, table.rows, _settings):
 		push_warning("Could not change the story interface language to " + language)
 		return
-	var fraction := 1.0 if _reveal_end == 0 else _reveal_ticks / float(_reveal_end)
-	var stops: Array = localized.lines.back().stops
-	if _segment >= _stops().size() and fraction >= 1.0:
-		_segment = stops.size()
-	_segment = mini(_segment, stops.size())
-	_language = language
-	_runner = localized
-	_upcoming = _runner.advance(false)
-	_read_ahead()
+	$Panels.new_icon = $SaveMenu.shared_assets().new_icon
+	_ui_language = language
 	$Confirmation.set_message_atlas(atlas)
 	_save_cards.set_language(language)
-	_begin_reveal()
-	_reveal_ticks = fraction * _reveal_end
-	if fraction >= 1.0:
-		_finish_reveal()
-	_ask()
-
+	if _bgm_name != null:
+		_bgm_name.set_language(language)
 
 func _ready() -> void:
+	get_window().focus_exited.connect(_interrupt_input)
+	tree_exiting.connect(func() -> void:
+		if _hold_fast:
+			release_command(27)) # Engine time outlives this screen.
 	_settings.changed.connect(_on_story_setting_changed)
 	_apply_stand_speed()
 	_apply_message_speed()
@@ -235,12 +271,70 @@ func _ready() -> void:
 	$Panels.slot_requested.connect(func(slot: int, save: bool): slot_requested.emit(slot, save, true))
 	$SaveMenu.slot_requested.connect(func(slot: int, save: bool): slot_requested.emit(slot, save, false))
 	$SaveMenu.system_requested.connect(_on_save_menu_system)
+	$SaveMenu.mode_selected.connect(save_menu_feedback.emit)
 	$SaveMenu.visibility_changed.connect(_save_menu_visibility_changed)
+	$Audio.voice_started.connect(_on_voice_started)
 	$Backlog.voice_requested.connect($Audio.play_voice)
+	$Backlog.visibility_changed.connect(_backlog_visibility_changed)
 	$Backlog.jump_requested.connect(_backlog_jump)
 	$Backlog.system_requested.connect(_on_backlog_system)
-	if _runner.lines.is_empty():
+	_sync_message_icons()
+	_sync_line_rules()
+	if begin_on_ready and _runner.lines.is_empty():
 		_begin()
+
+
+func _on_voice_started(player: AudioStreamPlayer) -> void:
+	_voice_epoch += 1
+	if int(_settings.value("option_152")) != 152:
+		return
+	if _time_gauge_covered() and (_voice_gauge == null or not _voice_gauge.is_processing()):
+		return # A voice played from a covered screen does not create a gauge.
+	if _voice_gauge == null:
+		_voice_gauge = _mount_time_gauge("VoiceGauge", TimeGauge.VOICE_FIELDS, 152, $Audio.voice_fraction)
+	if _voice_gauge != null:
+		_voice_gauge.watch_voice(player)
+
+
+func _mount_time_gauge(gauge_name: String, fields: int, option: int, clock: Callable) -> TimeGauge:
+	var gauge := TimeGauge.new()
+	if not gauge.setup(_asset_root, _ui_language, _settings, fields, option, clock, _time_gauge_covered):
+		gauge.free()
+		return null
+	gauge.name = gauge_name
+	gauge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gauge.hide()
+	add_child(gauge)
+	move_child(gauge, $Panels.get_index())
+	gauge.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	return gauge
+
+
+func _time_gauge_covered() -> bool:
+	return covered() or _interface_hidden
+
+
+func _auto_wait_fraction() -> float:
+	if _speed_mode != "auto_speed" or _wait_seconds <= 0.0 or not _runner.choice.is_empty():
+		return -1.0
+	return _wait_seconds * 60.0 / _auto_wait_limit
+
+
+## The original append prefix: black row, no standing sprite, then B4(20, 0).
+## Only recognize that first black transition, never a later fade or a different prefix.
+static func extra_opening_crossfade(cues: Array) -> int:
+	const BLACK_PREFIX := [
+		{"c": "background", "gray": false, "row": 797, "x": 0, "y": 0, "zoom": 100},
+		{"c": "zoom", "zoom": 100},
+		{"c": "pan", "ease": 0, "frames": 0, "wait": false, "x": 0, "y": 0},
+		{"c": "stand_erase", "ease": 0, "frames": 12, "place": -1, "to": 0, "wait": true},
+		{"c": "crossfade", "frames": 12, "wait": true},
+	]
+	for index in cues.size():
+		if cues[index].c in ["read_check", "autosave", "cancel_jump", "progress"]:
+			continue
+		return index + BLACK_PREFIX.size() - 1 if cues.slice(index, index + BLACK_PREFIX.size()) == BLACK_PREFIX else -1
+	return -1
 
 
 func _begin() -> void:
@@ -249,6 +343,11 @@ func _begin() -> void:
 	if step.kind != "line":
 		_present(step)
 		return
+	if opening_crossfade >= 0 and opening_crossfade == extra_opening_crossfade(step.cues):
+		# Commit the new picture without waiting for the same transition again.
+		var spent: Dictionary = step.cues[opening_crossfade].duplicate()
+		spent.frames = 0
+		step.cues[opening_crossfade] = spent
 	_unshown = true
 	_when_ready(Runner.pictures_of(fresh, step.cues + step.line.after), func() -> void:
 		_unshown = false
@@ -260,13 +359,12 @@ func _begin() -> void:
 func _when_ready(pictures: Array, then: Callable, line := {}) -> void:
 	waiting = false
 	_after_wait = Callable()
-	_lookahead.request_text(line.get("text", ""), ink_of(line.get("character", -1)))
-	if _lookahead.ready(pictures):
+	_lookahead.prepare_turn(pictures, line.get("text", ""), ink_of(line.get("character", -1)))
+	if _lookahead.turn_ready():
 		then.call()
+		_lookahead.finish_turn()
 		return
-	_lookahead.request(pictures)
 	waiting = true
-	_wait_pictures = pictures
 	_after_wait = then
 	set_process(true)
 
@@ -283,9 +381,26 @@ func _read_ahead() -> void:
 
 
 func _on_story_setting_changed(key: String, _value: Variant) -> void:
-	if key == "textbox_opacity" or key.begins_with("text_red_") \
+	if key in ["textbox_opacity", "option_297"] or key.begins_with("text_red_") \
 			or key.begins_with("text_green_") or key.begins_with("text_blue_"):
 		queue_redraw()
+	elif key == "option_154" and _auto_gauge != null and int(_value) != 154:
+		_auto_gauge.stop()
+	elif key in ["option_167", "option_169"]:
+		_sync_message_icons()
+		queue_redraw()
+	elif key == "option_171":
+		_sync_line_rules(true)
+	elif key == "option_156":
+		if int(_value) == 156:
+			_present_bgm_name($Audio.playing_music_track(), false)
+		elif _bgm_name != null:
+			_bgm_name.clear()
+	elif _bgm_name != null and key == "ui_language":
+		_bgm_name.set_language(str(_value))
+	elif _bgm_name != null and _bgm_name.visible and key in ["text_bold", "text_gradient", "text_outline",
+			"text_shadow", "text_font", "text_font_family"]:
+		_bgm_name.refresh_style()
 	elif key == "option_258":
 		_apply_message_speed()
 	elif key == "option_257":
@@ -296,6 +411,72 @@ func _on_story_setting_changed(key: String, _value: Variant) -> void:
 		var fraction := _reveal_ticks / float(_reveal_end)
 		_begin_reveal()
 		_reveal_ticks = fraction * _reveal_end
+
+
+func _sync_message_icons() -> void:
+	var standby := int(_settings.value("option_169")) == 169 and not _interface_hidden
+	var viewed := int(_settings.value("option_167")) == 167
+	if (standby or viewed) and _message_icons == null:
+		var mark := MessageIcons.new()
+		if not mark.setup(_asset_root, Assets.ui_image("system/messagewindow"), _standby_waiting):
+			mark.free()
+			return
+		mark.name = "MessageIcons"
+		add_child(mark)
+		move_child(mark, _message.get_index() + 1)
+		mark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_message_icons = mark
+	if _message_icons != null:
+		_message_icons.set_enabled(standby)
+
+
+func _standby_waiting() -> bool:
+	return _stage.window and not covered() and not waiting and not _unshown and not _interface_hidden \
+		and not presenting() and not _stage.busy() and not _message.holding() and _runner.choice.is_empty() \
+		and not _dialogue.current_text().strip_edges().is_empty() and _dialogue.complete()
+
+
+func _sync_line_rules(snap := false) -> void:
+	if int(_settings.value("option_171")) != 171:
+		_rule_alpha.clear()
+		_rule_fading = false
+		queue_redraw()
+		return
+	if _rule_page < 0:
+		var data := Table.new().load_table(_asset_root.path_join("config/system.dat"))
+		if not data.ok or data.rows.is_empty() or data.rows[0].size() <= 907:
+			return
+		var row: Array = data.rows[0]
+		_rule_page = _message_window.first_page(int(row[339]))
+		_rule_origin = Vector2(int(row[340]) + int(row[344]), int(row[341]) + int(row[345])
+			+ maxi(int(row[350]), int(row[907])) + int(row[863]) + 2)
+	_rule_snap = snap
+	set_process(true)
+	queue_redraw()
+
+
+func _line_rules_visible() -> bool:
+	return _rule_page >= 0 and int(_settings.value("option_171")) == 171 and _stage.window \
+		and not covered() and not waiting and not _unshown and not _message.holding() \
+		and not presenting() and _notice.is_empty() and _runner.choice.is_empty() and _message.alpha > 0.0 and _message_wanted()
+
+
+func _tick_line_rules(ticks: float) -> void:
+	_rule_fading = false
+	if not _line_rules_visible():
+		return
+	var duration := maxi(1, (32 - _message.speed) / 2)
+	var snap := _rule_snap or _speed_mode == "skip_speed"
+	var changed := false
+	for row: int in _dialogue.underline_rows():
+		var old: float = _rule_alpha.get(row, 0.0)
+		var next := 1.0 if snap else move_toward(old, 1.0, ticks / float(duration))
+		_rule_alpha[row] = next
+		changed = changed or next != old
+		_rule_fading = _rule_fading or next < 1.0
+	_rule_snap = false
+	if changed:
+		queue_redraw()
 
 
 ## CONFIG's "Textbox" speed (button.dat row 258), 0 to 100.
@@ -321,7 +502,9 @@ func _begin_reveal() -> void:
 
 func _update_processing() -> void:
 	set_process(_stage.animating() or _stage.pulsing() or _message.moving() or _dialogue.moving() \
-		or not _speed_mode.is_empty() or _line_advances_itself() or waiting or _lookahead.busy() or _title_pending)
+		or (_rule_fading and _line_rules_visible()) \
+		or not _speed_mode.is_empty() or _line_advances_itself() or waiting or _voice_pending or _lookahead.busy() \
+		or _title_pending or not previous_info.is_empty())
 
 
 ## A line marked @a goes on by itself the way Auto mode does (see StoryLibrary._markup).
@@ -336,7 +519,7 @@ func settled() -> bool:
 
 ## True while the picture is still changing before the line may appear.
 func presenting() -> bool:
-	return _stage.busy() and not _trailing
+	return (_stage.busy() and not _trailing) or _waiting_for_voice()
 
 
 ## The line on screen; {} before the story starts.
@@ -359,14 +542,14 @@ func _process(delta: float) -> void:
 	# A screen held for something has nothing else to do with its frame.
 	_lookahead.work(HELD_WORK_USEC if waiting else WORK_USEC)
 	if waiting:
-		if _lookahead.ready(_wait_pictures):
+		if _lookahead.turn_ready():
 			if covered(): # what was asked for happens where the player can see it
 				return
 			waiting = false
-			_after_wait.call()
-		else:
-			# A reading ahead that ends meanwhile drops what it did not meet: ask again.
-			_lookahead.request(_wait_pictures)
+			var continuation := _after_wait
+			_after_wait = Callable()
+			continuation.call()
+			_lookahead.finish_turn()
 		return
 	if $SaveMenu.visible or $Confirmation.visible or $Backlog.visible:
 		return
@@ -380,14 +563,25 @@ func _process(delta: float) -> void:
 		_refresh_stage()
 		if held and not _stage.busy() and not _trailing:
 			_show_line()
+	if _voice_pending and not _stage.busy():
+		if covered():
+			return
+		_show_line()
 	if _message.moving():
 		_message.advance(minf(delta, 1.0 / 30.0) * 60.0)
 	if presenting():
 		return
+	if not previous_info.is_empty():
+		_show_info(previous_info)
+		previous_info = ""
 	if _message.holding():
 		return
-	if _dialogue.moving():
-		_dialogue.advance(minf(delta, 1.0 / 30.0) * 60.0)
+	var revealing := _dialogue.moving()
+	var ticks := minf(delta, 1.0 / 30.0) * 60.0
+	if revealing:
+		_dialogue.advance(ticks)
+	_tick_line_rules(ticks)
+	if revealing:
 		queue_redraw()
 		return
 	var mode := _speed_mode
@@ -405,18 +599,24 @@ func _process(delta: float) -> void:
 	# Auto and skip end where the story cannot go on, and skip also before unread text.
 	var coming: String = _upcoming.get("kind", "")
 	if not paused and (coming not in ["line", "choice"] or (coming == "line" and mode == "skip_speed" \
-			and _skips_viewed_only() and not progress.is_read(_upcoming.line.id, _language))):
+			and _skips_viewed_only() and not progress.is_read(_upcoming.line.id, _runner.language))):
 		_set_speed_mode("")
 		return
 	_wait_seconds += delta
 	# The count runs from the end of the reveal, voice or not; Auto then also waits for the voice to end
 	# (FUN_005b3ee0).
-	if _wait_seconds * 60.0 < mode_wait_frames(mode) or (mode == "auto_speed" and $Audio.voice_playing()):
+	var wait_frames := mode_wait_frames(mode)
+	# A scripted @a can advance on the Auto clock without showing its gauge (FUN_005b3ee0).
+	if _speed_mode == "auto_speed" and int(_settings.value("option_154")) == 154:
+		_auto_wait_limit = wait_frames
+		if _auto_gauge == null:
+			_auto_gauge = _mount_time_gauge("AutoGauge", TimeGauge.AUTO_FIELDS, 154, _auto_wait_fraction)
+		if _auto_gauge != null and not _auto_gauge.is_processing():
+			_auto_gauge.wake()
+	if _wait_seconds * 60.0 < wait_frames or (mode == "auto_speed" and $Audio.voice_playing()):
 		return
 	if paused:
-		_wait_seconds = 0.0
-		_segment += 1
-		_begin_reveal()
+		_next_segment()
 	else:
 		_advance()
 
@@ -437,8 +637,7 @@ func mode_wait_frames(mode: String) -> float:
 
 
 static func auto_wait_frames(shown: String, setting: float) -> float:
-	var speed := roundi(clampf(setting, 0.0, 100.0) * 32.0 / 100.0)
-	return float((DialogueView._half_widths(shown.replace("\n", "")) + 100) * (32 - speed) / 20 + 1)
+	return float(SequentialFade.auto_hold_ticks(shown, setting))
 
 
 static func skip_wait_frames(setting: float) -> float:
@@ -460,6 +659,11 @@ func current_text() -> String:
 	return _dialogue.current_text()
 
 
+## Snapshot the authored music selection for the CONFIG preview, even during an audio fade.
+func config_sample_track() -> int:
+	return _stage.music
+
+
 func save_visuals() -> Visuals:
 	return _visuals
 
@@ -468,8 +672,13 @@ func save_menu_assets() -> MenuAssets:
 	return $SaveMenu.shared_assets()
 
 
-func save_menu_visible() -> bool:
-	return $SaveMenu.visible
+## The live footer passes from the embedded menu to CONFIG; its body must not keep taking input.
+func take_save_menu_wallpaper() -> Texture2D:
+	if not $SaveMenu.visible:
+		return null
+	var wallpaper: Texture2D = $SaveMenu.wallpaper()
+	$SaveMenu.hide_for_config()
+	return wallpaper
 
 
 func current_speaker() -> String:
@@ -485,8 +694,11 @@ func ink_of(swatch: int) -> Color:
 
 
 func snapshot() -> Dictionary:
-	return _runner.snapshot(not _runner.choice.is_empty() \
+	var result := _runner.snapshot(not _runner.choice.is_empty() \
 		or (_segment >= _stops().size() and _reveal_ticks >= _reveal_end))
+	if back_history is Array:
+		result[BackHistory.SAVE_KEY] = back_history.duplicate(true)
+	return result
 
 
 ## What a save made now would show in SAVE/LOAD.
@@ -494,13 +706,25 @@ func card() -> Dictionary:
 	return Runner.card_of(_runner)
 
 
-func restore(saved: Dictionary) -> bool:
-	if not _runner.restore(saved):
-		return false
+func restore(saved: Dictionary, info := "") -> bool:
+	var language := Runner.language_of(saved, _ui_language)
+	if language == _runner.language:
+		if not _runner.restore(saved):
+			return false
+	else:
+		var restored := Runner.new(language)
+		if not restored.restore(saved):
+			return false
+		_runner = restored
+		_marked.clear() # Equal IDs can refer to different read flags in the two scripts.
+	back_history = BackHistory.from_save(saved)
+	previous_info = ""
+	if _info != null:
+		_info.dismiss()
 	_set_menu_shown(true)
 	if not _speed_mode.is_empty():
 		_set_speed_mode("")
-	_show_current(saved.text_complete)
+	_show_current(saved.text_complete, true, info)
 	return true
 
 
@@ -519,28 +743,49 @@ func _input(event: InputEvent) -> void:
 			$Confirmation.answer(false)
 			viewport.set_input_as_handled()
 		return
-	if event.device == InputEvent.DEVICE_ID_EMULATION:
+	if event.device == InputEvent.DEVICE_ID_EMULATION and not (event is InputEventMouseMotion and $SaveMenu.visible):
 		viewport.set_input_as_handled()
 		return
-	var slot := _touch.feed(event) # always fed, so a gesture begun under a menu does not leave a finger "down"
-	if slot >= 0 and not covered() and not _interface_hidden and not bool(_settings.value("disable_touch_gestures", false)):
-		run_command(touch_command(slot))
+	if event is InputEventScreenTouch and event.canceled:
+		_touch.cancel()
+		if not covered():
+			$Panels.handle_event(event)
+		viewport.set_input_as_handled()
+		return
+	if not covered() and _stage.full_movie_takes_input() and (
+			(event is InputEventScreenTouch and event.pressed)
+			or (event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT])
+			or event.is_action_pressed("ui_accept")):
+		_stage.click()
+		_refresh_stage()
+		if not _stage.busy() and not _trailing:
+			_show_line()
+		viewport.set_input_as_handled()
+		return
 	# DisableInput: the original ignores clicks, Esc, right-click and the panel keys until EnableInput.
-	if _stage.input_locked and (event is InputEventKey or event is InputEventMouseButton or event is InputEventScreenTouch):
+	var cancel_action := event is InputEventAction and InputEvents.is_cancel(event)
+	if _stage.input_locked and (cancel_action or event is InputEventKey
+			or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag
+			or event is InputEventJoypadButton):
+		_touch.cancel()
 		viewport.set_input_as_handled()
 		return
+	var slot := -1 if covered() else _touch.feed(event)
+	if slot >= 0 and not _interface_hidden and not bool(_settings.value("disable_touch_gestures", false)):
+		run_command(touch_command(slot))
 	if _interface_hidden:
 		if event.is_action_pressed("ui_accept") or event.is_action_pressed("ui_cancel") \
 				or (event is InputEventScreenTouch and event.pressed) \
 				or (event is InputEventMouseButton and event.pressed \
 					and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]):
 			_interface_hidden = false
+			_sync_message_icons()
 			$Panels.show()
 			_update_menu()
 			queue_redraw()
 			viewport.set_input_as_handled()
 		return
-	if _menu_hidden and not _advances(event) and (event is InputEventKey or event is InputEventMouseButton \
+	if _menu_hidden and not _advances(event) and (cancel_action or event is InputEventKey or event is InputEventMouseButton \
 			or event is InputEventScreenTouch or event is InputEventJoypadButton):
 		viewport.set_input_as_handled()
 		return
@@ -553,11 +798,18 @@ func _input(event: InputEvent) -> void:
 		if $SaveMenu.comment_editing():
 			$SaveMenu.handle_event(event)
 			return
-		$SaveMenu.handle_event(event)
+		if _stage.input_locked or not $SaveMenu.handle_save_load_shortcut(event, key_defaults):
+			$SaveMenu.handle_event(event)
 		viewport.set_input_as_handled()
 		return
 	if $Backlog.visible:
-		$Backlog.handle_event(event)
+		var command := 0
+		if not _stage.input_locked and $Backlog.is_ready_for_input():
+			command = AssignmentPanel.save_load_command(event, _settings, key_defaults)
+		if command == 0:
+			$Backlog.handle_event(event)
+		else:
+			_on_backlog_system(0 if command == 11 else 1, false)
 		viewport.set_input_as_handled()
 		return
 	if _pad_command(event):
@@ -572,10 +824,16 @@ func _input(event: InputEvent) -> void:
 		viewport.set_input_as_handled()
 		return
 	if $Panels.handle_event(event):
+		if event is InputEventScreenTouch and event.pressed:
+			_touch.claim()
 		viewport.set_input_as_handled()
 		return
 	if not _speed_mode.is_empty() and InputEvents.is_cancel(event):
 		_set_speed_mode("")
+		viewport.set_input_as_handled()
+		return
+	if cancel_action and not _choice.visible:
+		run_command(1) # Close the message window; the next cancel or advance restores it.
 		viewport.set_input_as_handled()
 		return
 	if _mouse_command(event):
@@ -586,31 +844,44 @@ func _input(event: InputEvent) -> void:
 		_open_backlog()
 		viewport.set_input_as_handled()
 		return
-	if event.is_action_pressed("ui_accept") \
-			or (event is InputEventMouseButton and event.pressed \
-				and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_WHEEL_DOWN]) \
-			or (event is InputEventScreenTouch and event.pressed):
-		if presenting():
-			_stage.click()
-			_refresh_stage()
-			if not _stage.busy():
-				_show_line()
-		elif _reveal_ticks < _reveal_end and _runner.choice.is_empty():
-			_finish_reveal()
-		elif _stage.busy(): # what follows a held line, under its text
-			_stage.click()
-			_refresh_stage()
-		elif not _runner.choice.is_empty():
-			_click_menu(event)
-		elif _segment < _stops().size():
-			_segment += 1
-			_begin_reveal()
-		elif not _notice.is_empty():
-			_notice = ""
-			queue_redraw()
-		else:
-			_advance()
+	if _advances(event):
+		_advance_from_input(event)
 		viewport.set_input_as_handled()
+
+
+func _advance_from_input(event: InputEvent) -> void:
+	if PerfCapture.current != null:
+		PerfCapture.current.accept_input(Time.get_ticks_usec())
+	if presenting():
+		_stage.click()
+		_refresh_stage()
+		if not _stage.busy():
+			_show_line()
+		return
+	if _reveal_ticks < _reveal_end and _runner.choice.is_empty():
+		_finish_reveal(bool(_settings.value("wait_for_voice", false)))
+		# FUN_00681420 completes the text first. Row 283 lets the same press proceed unless a voice mark still holds it.
+		if not bool(_settings.value("option_283", false)) or not _dialogue.complete():
+			return
+	if _stage.busy(): # what follows a held line, under its text
+		_stage.click()
+		_refresh_stage()
+	elif not _runner.choice.is_empty():
+		_click_menu(event)
+	elif _segment < _stops().size():
+		_next_segment()
+	elif not _notice.is_empty():
+		_notice = ""
+		queue_redraw()
+	else:
+		_advance(Time.get_ticks_usec() if PerfCapture.current != null else -1)
+
+
+## An @p segment starts its own wait, whether the player or Auto advanced to it.
+func _next_segment() -> void:
+	_wait_seconds = 0.0
+	_segment += 1
+	_begin_reveal()
 
 
 func _advances(event: InputEvent) -> bool:
@@ -647,21 +918,26 @@ func _answer_confirmation(yes: bool, skip: bool) -> void:
 		action.call()
 
 
-func _finish_reveal() -> void:
+func _finish_reveal(wait_for_mark := false) -> void:
 	_message.hurry()
-	_dialogue.finish_reveal()
+	_dialogue.finish_reveal(wait_for_mark)
 	_update_processing()
 	queue_redraw()
 
 
-func _advance() -> void:
+func _advance(accepted_at := -1) -> void:
 	if waiting:
 		return
+	var recorder := PerfCapture.current
 	var step := _runner.peek()
+	if recorder != null:
+		recorder.story_step(step.get("line", {}).get("id", ""), step.get("cues", []))
 	var coming: Array = [] if step.kind == "stop" else \
 		Runner.pictures_of(_runner.picture(), step.cues + step.get("line", {}).get("after", []))
 	_when_ready(coming, func() -> void:
 		_present(_runner.advance())
+		if accepted_at >= 0 and recorder != null and recorder == PerfCapture.current:
+			recorder.advance_applied(accepted_at)
 		_last_advance_msec = Time.get_ticks_msec(), step.get("line", {}))
 
 
@@ -713,9 +989,12 @@ func _answer(option: int) -> void:
 		Runner.pictures_of(_runner.picture(), step.cues + step.get("line", {}).get("after", []))
 	_when_ready(coming, func() -> void:
 		var asked: String = _runner.choice.id
+		var scene := _runner.scene_name()
 		var taken := _runner.choose(option)
 		if taken.kind != "stop":
 			_saves.mark_chosen(asked, option)
+			if back_history is Array:
+				back_history = BackHistory.push(back_history, {"kind": "choice", "scene": scene, "id": asked})
 		_present(taken), step.get("line", {}))
 
 
@@ -743,6 +1022,8 @@ func _show_speed_bar() -> void:
 
 ## Plays the way to the runner's new line. Skipping shows the final screen instead.
 func _present(step: Dictionary) -> void:
+	if PerfCapture.current != null:
+		PerfCapture.current.story_step(step.get("line", {}).get("id", ""), step.get("cues", []))
 	if step.kind == "stop":
 		_stop_at(step)
 		return
@@ -766,6 +1047,7 @@ func _present(step: Dictionary) -> void:
 	_message_instant = not animate
 	$Audio.prepare([{"voice": step.line.voice, "cues": step.cues, "after": step.line.after}])
 	_enter_line()
+	_rule_snap = not animate
 	_ask()
 	_voice_pending = true
 	_after_pending = animate and not step.line.after.is_empty()
@@ -809,17 +1091,19 @@ func _open_menu(cues: Array) -> void:
 
 ## Loading and backlog jumps show the final screen: no cue, effect or voice runs again.
 ## `complete` shows the whole text.
-func _show_current(complete := false) -> void:
+func _show_current(complete := false, loaded := false, info := "") -> void:
 	_unshown = true
 	queue_redraw()
 	_when_ready([_runner.picture()], func() -> void:
 		_unshown = false
-		_show_now()
+		_show_now(loaded)
 		if complete:
-			_finish_line(), _line())
+			_finish_line()
+		if not info.is_empty():
+			_show_info(info), _line())
 
 
-func _show_now() -> void:
+func _show_now(loaded: bool) -> void:
 	$Audio.prepare([{"voice": _line().get("voice", ""), "cues": []}, _loops_of(_runner.picture())])
 	_enter_line()
 	$Audio.stop_voice() # a load or a jump cuts whatever was kept
@@ -828,7 +1112,12 @@ func _show_now() -> void:
 	$Audio.stop_effects()
 	_stage.restore(_runner.picture())
 	_message_instant = true
-	_refresh_stage()
+	_rule_snap = true
+	_refresh_stage(true)
+	if loaded:
+		if _bgm_name != null:
+			_bgm_name.clear()
+		_present_bgm_name($Audio.playing_music_track(), true)
 	_begin_reveal()
 	_ask()
 	_show_line()
@@ -861,16 +1150,22 @@ func _mark_read() -> void:
 		for line: Dictionary in _runner.lines:
 			if not _marked.has(line.id):
 				_marked[line.id] = true
-				progress.mark_read(line.id, _language)
+				progress.mark_read(line.id, _runner.language)
 
 
 func _enter_line() -> void:
+	if _read_check and not _line().is_empty() and _runner.choice.is_empty():
+		_viewed_line = progress.is_read(_line().id, _runner.language)
 	_mark_read()
+	_rule_alpha.clear()
+	_rule_fading = false
+	_rule_snap = false
 	_upcoming = _runner.advance(false)
 	_notice = ""
 	_wait_seconds = 0.0
 	_trailing = false
 	_segment = 0
+	_line_voice_started = false
 	$Audio.end_line_voice()
 	_read_ahead()
 
@@ -896,11 +1191,19 @@ func _stop_at(step: Dictionary) -> void:
 	queue_redraw()
 
 
+## Wait for voice holds the next voiced message, not silent narration or a muted speaker.
+func _waiting_for_voice() -> bool:
+	return _voice_pending and _speed_mode != "skip_speed" and bool(_settings.value("wait_for_voice", false)) \
+		and $Audio.voice_playing() and $Audio.can_play_voice(_line().voice, int(_line().get("character", -1)))
+
+
 ## The line's voice starts together with its text.
 func _show_line() -> void:
+	if _waiting_for_voice():
+		return
 	if _voice_pending and _speed_mode != "skip_speed":
 		$Audio.voice_percent = _stage.voice_volume
-		$Audio.play_voice(_line().voice, int(_line().get("character", -1)))
+		_play_line_voice()
 	_voice_pending = false
 	if _after_pending:
 		_after_pending = false
@@ -912,13 +1215,59 @@ func _show_line() -> void:
 	queue_redraw()
 
 
-func _refresh_stage() -> void:
+func _play_line_voice() -> void:
+	if $Audio.play_voice(_line().voice, int(_line().get("character", -1))):
+		_line_voice_started = true
+		queue_redraw()
+
+
+func _refresh_stage(settled_loops := false) -> void:
+	var started := Time.get_ticks_usec() if PerfCapture.current != null else -1
 	_view.refresh(size)
-	$Audio.set_loops(_stage.loops)
-	$Audio.set_music(_stage.music)
+	if started >= 0:
+		PerfCapture.current.span(&"view_refresh_call", Time.get_ticks_usec() - started)
+	$Audio.set_loops(_stage.loops, _stage.loop_levels, settled_loops)
+	if $Audio.set_music(_stage.music, -1, _stage.music_volume) and not settled_loops:
+		_present_bgm_name(_stage.music, not _bgm_menu_open)
 	$Audio.set_music_volume(_stage.music_volume)
 	$Audio.voice_percent = _stage.voice_volume
 	queue_redraw()
+
+
+func _play_music_fade(track: int, initial: int, target: int, seconds: float) -> void:
+	if $Audio.set_music(track, initial, target, seconds):
+		_present_bgm_name(track, not _bgm_menu_open)
+
+
+func _present_bgm_name(track: int, transient: bool, keep_current := false) -> void:
+	if track < 0 or int(_settings.value("option_156")) != 156:
+		return
+	if _bgm_name == null:
+		var display := BgmName.new()
+		var language := str(_settings.value("ui_language", _ui_language))
+		if not display.setup(_asset_root, language, _font as FontFile, _settings):
+			display.free()
+			return
+		_bgm_name = display
+		display.name = "BgmName"
+		add_child(display)
+		display.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_bgm_name.present(track, transient, keep_current)
+
+
+func _sync_bgm_menu() -> void:
+	var opened: bool = _under_menu or _under_config or $SaveMenu.visible
+	if opened == _bgm_menu_open:
+		return
+	_bgm_menu_open = opened
+	if opened:
+		var track: int = $Audio.playing_music_track()
+		if track >= 0:
+			_present_bgm_name(track, false, true)
+		elif _bgm_name != null:
+			_bgm_name.clear()
+	elif _bgm_name != null:
+		_bgm_name.close_menu()
 
 
 ## Whether skipping stops before unread text: the CONFIG choice, unless a command forced one scope ("Skip Viewed"
@@ -947,21 +1296,23 @@ func _set_speed_mode(key: String) -> void:
 		_refresh_stage()
 		_finish_line()
 	_update_processing()
+	queue_redraw()
 
 
 func _on_control_pressed(sequence: int) -> void:
 	match sequence:
 		3:
 			_interface_hidden = true
+			_sync_message_icons()
 			$Panels.hide()
 			_update_menu()
 			queue_redraw()
 		5:
-			$Audio.play_voice(_line().voice, int(_line().get("character", -1)))
+			_play_line_voice()
 		6:
-			confirm_action(8, "option_237", 237, jump_previous)
+			_request_previous()
 		7:
-			_open_backlog()
+			_open_backlog(true)
 		10:
 			confirm_action(9, "option_239", 239, jump_next)
 		8, 9:
@@ -969,7 +1320,7 @@ func _on_control_pressed(sequence: int) -> void:
 			if _runner.choice.is_empty(): # the original starts no mode on a menu
 				_set_speed_mode("auto_speed" if sequence == 8 else "skip_speed")
 		11, 12:
-			$SaveMenu.open(sequence == 11)
+			_open_save_menu(sequence == 11, true)
 		15:
 			config_requested.emit()
 		16:
@@ -984,6 +1335,9 @@ func autosave(kind: String) -> bool:
 	if not _saves.autosave(snapshot(), card()):
 		push_warning("Could not autosave (%s)" % kind)
 		return false
+	# The outgoing position on LOAD is a synchronous backup; it has no CSaving or notice.
+	if kind == "choice":
+		save_feedback.emit("auto")
 	return true
 
 
@@ -992,8 +1346,11 @@ func _take_event_autosave() -> void:
 	if not _event_autosave:
 		return
 	_event_autosave = false
-	if _runner.choice.is_empty() and not _saves.autosave(snapshot(), card()):
-		push_warning("Could not autosave at the start of the event")
+	if _runner.choice.is_empty():
+		if _saves.autosave(snapshot(), card()):
+			save_feedback.emit("auto")
+		else:
+			push_warning("Could not autosave at the start of the event")
 
 
 ## Whether CancelNextJump(…) in the way holds "Jump to next choice": unconditionally, or when the player has
@@ -1022,6 +1379,7 @@ func jump_next() -> bool:
 		return false
 	var stop_at_new: bool = _settings.value("option_214", 214) == 214
 	var moved := false
+	var notice_key := ""
 	for _step in JUMP_LIMIT:
 		if _runner.peek().kind == "stop":
 			break
@@ -1030,16 +1388,20 @@ func jump_next() -> bool:
 		moved = true
 		_record(step.cues + (step.line.after if step.kind == "line" else []))
 		if step.kind == "choice":
+			notice_key = "MSG_SYSTEM_CHOICE_NEXT"
 			break
-		var unread: bool = not progress.is_read(step.line.id, _language)
+		var unread: bool = not progress.is_read(step.line.id, _runner.language)
 		_mark_read()
-		if _jump_stopped_by(step.cues + step.line.after) or (stop_at_new and unread):
+		if _jump_stopped_by(step.cues + step.line.after):
+			break
+		if stop_at_new and unread:
+			notice_key = "MSG_SYSTEM_STOP_NOREAD"
 			break
 	if not moved:
 		return false
 	if _speed_mode != "":
 		_set_speed_mode("")
-	_show_current(true)
+	_show_current(true, false, InfoMessage.text_for(_asset_root, _ui_language, notice_key))
 	if not _runner.choice.is_empty():
 		autosave("choice")
 	_take_event_autosave()
@@ -1050,37 +1412,83 @@ func jump_next() -> bool:
 func jump_previous() -> bool:
 	if waiting or covered():
 		return false
-	var menus := _backlog_rows().filter(func(row: Dictionary) -> bool: return row.has("options"))
-	if menus.is_empty():
+	var target: Dictionary = back_history.back() if back_history is Array and not back_history.is_empty() else {}
+	if not target.is_empty() and target.kind in ["entry", "opening"]:
+		var remaining: Array = back_history.duplicate()
+		if target.kind == "opening":
+			remaining.pop_back()
+		previous_start.emit(target, remaining)
+		return true
+	var row := _previous_menu(target)
+	if row.is_empty():
+		_no_previous()
 		return false
-	var row: Dictionary = menus[menus.size() - 1]
 	if not _runner.jump_menu(row.line, row.menu):
 		return false
+	if back_history is Array:
+		back_history.pop_back()
 	if _speed_mode != "":
 		_set_speed_mode("")
-	_show_current(true)
+	_show_current(true, false, BackHistory.previous_message(_ui_language))
 	return true
+
+
+func _previous_menu(target: Dictionary) -> Dictionary:
+	if back_history is Array and target.is_empty():
+		return {}
+	var rows := _backlog_rows()
+	for index in range(rows.size() - 1, -1, -1):
+		var row := rows[index]
+		if row.has("options") and (target.is_empty() or (row.choice_id == target.id and row.choice_scene == target.scene)):
+			return row
+	return {}
+
+
+func _request_previous() -> void:
+	if waiting or covered():
+		return
+	var target: Dictionary = back_history.back() if back_history is Array and not back_history.is_empty() else {}
+	if (target.is_empty() or target.kind == "choice") and _previous_menu(target).is_empty():
+		_no_previous()
+		return
+	confirm_action(8, "option_237", 237, jump_previous)
+
+
+func _no_previous() -> void:
+	_show_failure("Cannot go back any further." if _ui_language == "en" else "これ以上戻れません")
+
+
+func _panel_failure(key: String, slot: int) -> void:
+	var message := InfoMessage.text_for(_asset_root, _ui_language, key)
+	_show_failure(message % Saves.slot_label(slot) if slot > 0 and not message.is_empty() else message)
+
+
+func _show_failure(message: String) -> void:
+	if _failure_sounds == null:
+		_failure_sounds = UiSounds.new()
+		_failure_sounds.setup(_asset_root)
+		add_child(_failure_sounds)
+	_failure_sounds.cue("fail")
+	_show_info(message, true)
+
+
+func set_notice(notice: InfoMessage) -> void:
+	_info = notice
+	$SaveMenu.set_notice(notice)
+
+
+func _show_info(message: String, failed := false) -> void:
+	var speed := roundi(clampf(float(_settings.value("menu_animation_speed", 50)), 0.0, 100.0) * 0.32)
+	if _info == null:
+		_info = InfoMessage.new()
+		_info.setup(_asset_root, _font, speed, _settings)
+		add_child(_info)
+	_info.present(message, failed, speed)
 
 
 ## The keyboard command a key stands for in CONFIG's assignment page (`input_5_N`, else keycommand.dat's default).
 func _command_of(event: InputEventKey) -> int:
-	for index in AssignmentPanel.KEYBOARD_KEYS.size():
-		if AssignmentPanel.KEYBOARD_KEYS[index] != event.keycode:
-			continue
-		var stored: Variant = _settings.value("input_5_%d" % index, null)
-		if stored != null:
-			if int(stored) != 0:
-				return int(stored)
-			continue
-		if index < key_defaults.size():
-			var command := 0
-			var mask := int(key_defaults[index])
-			while mask > 0:
-				mask >>= 1
-				command += 1
-			if command != 0:
-				return command
-	return 0
+	return AssignmentPanel.keyboard_command(event, _settings, key_defaults)
 
 
 ## The commands the story answers from the keyboard.
@@ -1108,6 +1516,7 @@ func release_command(command: int) -> void:
 			if _hold_skip:
 				_set_speed_mode("")
 		27:
+			_hold_fast = false
 			system_requested.emit(27, false)
 
 
@@ -1121,7 +1530,7 @@ func run_command(command: int) -> bool:
 		2:
 			_on_control_pressed(5)
 		3:
-			confirm_action(8, "option_237", 237, jump_previous)
+			_request_previous()
 		4:
 			_on_control_pressed(7)
 		5:
@@ -1140,7 +1549,7 @@ func run_command(command: int) -> bool:
 		10:
 			confirm_action(9, "option_239", 239, jump_next)
 		11, 12:
-			$SaveMenu.open(command == 11)
+			_open_save_menu(command == 11, false)
 		13:
 			quick_requested.emit(true)
 		14:
@@ -1151,7 +1560,13 @@ func run_command(command: int) -> bool:
 			_on_control_pressed(16)
 		19:
 			suspend_requested.emit()
-		17, 18, 20, 21, 26, 27: # the window, Panic Mode, screenshot and Fast Mode belong to the app
+		27:
+			_hold_fast = true
+			system_requested.emit(command, true)
+		18: # The Panic cover takes input until dismissed.
+			release_held_commands()
+			system_requested.emit(command, true)
+		17, 20, 21, 26: # the window and screenshot belong to the app
 			system_requested.emit(command, true)
 		23: # the same as a left click
 			var click := InputEventMouseButton.new()
@@ -1183,8 +1598,7 @@ func touch_command(slot: int) -> int:
 
 ## The command of a controller button on CONFIG's controller page (the slot is the button's index).
 func pad_command(button: int) -> int:
-	var defaults: Array = AssignmentPanel.DEFAULTS[8]
-	return int(_settings.value("input_8_%d" % button, defaults[button] if button < defaults.size() else 0))
+	return AssignmentPanel.controller_command(button, _settings)
 
 
 ## Controller buttons run the command CONFIG assigns them (held ones last while down); "Disable controller
@@ -1235,15 +1649,14 @@ func _mouse_command(event: InputEvent) -> bool:
 					slot = 5 if moved.y > 0 else 4
 			run_command(mouse_command(slot))
 			return true
-		MOUSE_BUTTON_MIDDLE:
+		MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_XBUTTON1, MOUSE_BUTTON_XBUTTON2:
+			var slot := 1 if button.button_index == MOUSE_BUTTON_MIDDLE else (
+				2 if button.button_index == MOUSE_BUTTON_XBUTTON1 else 3)
+			var command := mouse_command(slot)
 			if button.pressed:
-				run_command(mouse_command(1))
-			elif mouse_command(1) in HELD_COMMANDS:
-				release_command(mouse_command(1))
-			return true
-		MOUSE_BUTTON_XBUTTON1, MOUSE_BUTTON_XBUTTON2:
-			if button.pressed:
-				run_command(mouse_command(2 if button.button_index == MOUSE_BUTTON_XBUTTON1 else 3))
+				run_command(command)
+			elif command in HELD_COMMANDS:
+				release_command(command)
 			return true
 	return false
 
@@ -1255,7 +1668,8 @@ func _backlog_rows() -> Array[Dictionary]:
 		var menus: Array = _runner.pending if index == _runner.lines.size() else _runner.lines[index].menus
 		for menu in menus.size():
 			rows.append({"voice": "", "options": menus[menu].options, "chosen": menus[menu].chosen,
-				"line": index, "menu": menu})
+				"line": index, "menu": menu, "choice_id": menus[menu].id,
+				"choice_scene": menus[menu].mark.scene})
 		if index < _runner.lines.size():
 			var line: Dictionary = _runner.lines[index].duplicate()
 			line["line"] = index
@@ -1263,8 +1677,28 @@ func _backlog_rows() -> Array[Dictionary]:
 	return rows
 
 
-func _open_backlog() -> void:
+## The backlog releases its replay on leaving but does not cut the voice that was already playing.
+func _backlog_visibility_changed() -> void:
+	_sync_panel_coverage()
+	if $Backlog.visible:
+		if _bgm_name != null:
+			_bgm_name.clear()
+		if _backlog_voice_epoch < 0:
+			_backlog_voice_epoch = _voice_epoch
+		return
+	if _backlog_voice_epoch >= 0:
+		var replayed := _backlog_voice_epoch != _voice_epoch
+		_backlog_voice_epoch = -1
+		if replayed:
+			$Audio.fade_voice()
+
+
+func _open_backlog(show_failure := false) -> void:
 	var rows := _backlog_rows()
+	if rows.is_empty():
+		if show_failure:
+			_show_failure(InfoMessage.text_for(_asset_root, _ui_language, "MSG_SYSTEM_NOBACKLOG"))
+		return
 	$Backlog.open(rows, rows.size() - 1)
 
 
@@ -1274,33 +1708,48 @@ func _backlog_jump(index: int) -> void:
 		$Backlog.hide()
 		var moved := _runner.jump_menu(row.line, row.menu) if row.has("options") else _runner.jump(row.line)
 		if moved:
-			_show_current(true))
+			if back_history is Array:
+				var remaining := _backlog_rows().filter(func(candidate: Dictionary) -> bool: return candidate.has("options"))
+				back_history = back_history.filter(func(target: Dictionary) -> bool:
+					return target.kind != "choice" or remaining.any(func(candidate: Dictionary) -> bool:
+						return target.id == candidate.choice_id and target.scene == candidate.choice_scene))
+			var result := InfoMessage.text_for(_asset_root, _ui_language, "MSG_SYSTEM_QUICKJUMP")
+			_show_current(true, false, result))
 
 
 func _on_save_menu_system(sequence: int) -> void:
 	match sequence:
 		2:
-			$SaveMenu.fade_out(config_requested.emit)
+			if $SaveMenu.visible:
+				config_requested.emit()
+			else:
+				$SaveMenu.fade_out(config_requested.emit)
 		3:
 			title_requested.emit()
 		4:
-			confirm_action(13, "confirm_exit", 243, get_tree().quit)
+			confirm_action(13, "confirm_exit", 243, exit_requested.emit)
 
 
 ## The system bar of the backlog: SAVE and LOAD open the menu over the story, the rest are the save menu's.
-func _on_backlog_system(index: int) -> void:
+func _on_backlog_system(index: int, play_select := true) -> void:
 	match index:
 		0, 1:
 			$Backlog.hide()
-			$SaveMenu.open(index == 0)
+			_open_save_menu(index == 0, play_select)
 		_:
 			if index != 4: # EXIT asks first and may be refused
 				$Backlog.hide()
 			_on_save_menu_system(index)
 
 
+func _open_save_menu(save: bool, play_select: bool) -> void:
+	$SaveMenu.open(save)
+	save_menu_feedback.emit(save, play_select)
+
+
 func _save_menu_visibility_changed() -> void:
-	$Panels.set_obscured($SaveMenu.visible)
+	_sync_panel_coverage()
+	_sync_bgm_menu()
 
 
 ## Whether a menu, a question, the history or CONFIG lies over the story.
@@ -1308,17 +1757,47 @@ func covered() -> bool:
 	return _under_config or _under_menu or $SaveMenu.visible or $Confirmation.visible or $Backlog.visible
 
 
+## The layer taking input can receive the release instead of the story. End only momentary
+## commands; the independent Skip Mode toggle remains selected.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED and is_node_ready():
+		_interrupt_input()
+
+
+func _interrupt_input() -> void:
+	release_held_commands()
+	_touch.cancel()
+	_gesture_from = Vector2(-1e9, -1e9)
+	$Panels.release_pointer()
+
+
+func release_held_commands() -> void:
+	if _hold_fast:
+		release_command(27)
+	if _hold_skip:
+		release_command(8)
+
+
+func _sync_panel_coverage() -> void:
+	if covered():
+		_interrupt_input()
+	$Panels.set_obscured(covered())
+	$Backlog.set_obscured(_under_config or _under_menu or $Confirmation.visible or $SaveMenu.visible)
+
+
 func set_save_menu_overlay(active: bool) -> void:
 	_under_menu = active
-	var help := $Panels.get_node_or_null("Help")
-	if help != null:
-		help.hide()
+	_sync_panel_coverage()
+	_sync_bgm_menu()
 
 
 func set_config_overlay(opened: bool) -> void:
 	_under_config = opened
 	$SaveMenu.set_obscured(opened)
-	$Panels.set_obscured(opened or $SaveMenu.visible)
+	_sync_panel_coverage()
+	_sync_bgm_menu()
+	if not opened:
+		queue_redraw()
 
 
 func refresh_save_ui(loaded: bool) -> void:
@@ -1333,7 +1812,8 @@ func _draw() -> void:
 		return
 	_message.present(_message_wanted(), _message_instant, not _stage.window)
 	_message_instant = false
-	if _message.moving() and not is_processing():
+	if not is_processing() and (_message.moving() or ((_rule_snap or _rule_alpha.is_empty())
+			and _line_rules_visible() and not _dialogue.underline_rows().is_empty())):
 		set_process(true)
 
 
@@ -1342,7 +1822,13 @@ func _draw() -> void:
 func _message_wanted() -> bool:
 	if _interface_hidden:
 		return false
-	if _stage.window or not _notice.is_empty():
+	if not _notice.is_empty():
+		return true
+	# CONFIG's Voice-only Auto uses the message's own voice-started flag, not the current audio player
+	# (FUN_00680180). Other controls and the text's progression stay independent of its visibility.
+	if _speed_mode == "auto_speed" and _line_voice_started and bool(_settings.value("option_297", false)):
+		return false
+	if _stage.window:
 		return true
 	return _runner.choice.is_empty() and not _line().stage.window and not presenting()
 
@@ -1353,6 +1839,8 @@ func _paint_box(canvas: CanvasItem) -> void:
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
 	_message_window.draw_page(canvas, _message_window.first_page(0), Vector2(0, 720),
 		float(_settings.value("textbox_opacity")) / 100.0)
+	if _viewed_line and _message_icons != null and int(_settings.value("option_167")) == 167:
+		_message_icons.draw_viewed(canvas)
 
 
 func _paint_text(canvas: CanvasItem) -> void:
@@ -1365,6 +1853,10 @@ func _paint_text(canvas: CanvasItem) -> void:
 		return
 	if presenting():
 		return
+	if _line_rules_visible():
+		for row: int in _rule_alpha:
+			var origin := _rule_origin + Vector2(0, _dialogue.body_row_spacing() * row)
+			_message_window.draw_page(canvas, _rule_page, origin, _rule_alpha[row])
 	_dialogue.paint(canvas, _line().stage.window)
 	if not _notice.is_empty():
 		_draw_notice(canvas)

@@ -8,7 +8,7 @@ const Saves := preload("res://story/story_saves.gd")
 const Progress := preload("res://story/story_progress.gd")
 const Audio := preload("res://story/story_audio.gd")
 const KEYS: Array[String] = ["duck_music_for_voice", "duck_effects_for_voice", "keep_voice",
-	"character_voice_enabled_533", "speaker_volume_533"]
+	"character_voice_enabled_533", "speaker_volume_533", "text_speed"]
 const MIDDLE := Vector2(960, 400)
 
 var _failures := 0
@@ -46,6 +46,7 @@ func _story(values: Dictionary, next_silent := false) -> Array:
 	await _ui.frames(10)
 	var settings = app.get("_settings")
 	settings.reset(KEYS)
+	settings.set_value("text_speed", 100)
 	settings.set_values(values)
 	app.call("_start_story", {}, "")
 	await _ui.seconds(1.5)
@@ -57,6 +58,9 @@ func _story(values: Dictionary, next_silent := false) -> Array:
 		var long_voice := voice.playing and voice.stream.get_length() - voice.get_playback_position() > 1.2
 		if not str(story.call("_line").get("voice", "")).is_empty() and not story.get("waiting") \
 				and not story.call("presenting") and ((silent_next and long_voice) or not next_silent):
+			if not story.call("snapshot").text_complete:
+				await _ui.frames(1)
+				continue
 			break
 		await _ui.press(MIDDLE)
 		await _ui.frames(20)
@@ -89,37 +93,43 @@ func _run() -> void:
 		"A voiced line of a char.dat 'other character' (voice group 3, card 533) is reached: %s %s" % [line.get("voice"), line.get("character")])
 	var voice := story.get_node("Audio/Voice") as AudioStreamPlayer
 	check(voice.playing, "Its voice plays")
-	await _ui.frames(40)
+	await _ui.seconds(40.0 / 60.0)
 	check(is_equal_approx(_duck_db(&"Music"), 0.0) and is_equal_approx(_duck_db(&"Effects"), 0.0),
 		"With the options off nothing is lowered: %s %s" % [_duck_db(&"Music"), _duck_db(&"Effects")])
 	var stream := voice.stream
-	await _ui.press(MIDDLE) # the line is shown whole by now: this click moves on
-	await _ui.frames(2)
-	var leaving := story.get_node_or_null("Audio/VoiceLeaving") as AudioStreamPlayer
-	check(leaving != null and leaving.stream == stream and leaving.playing and leaving.volume_linear < 1.0,
-		"Moving on fades the voice out")
-	await _ui.frames(20)
-	check(not is_instance_valid(leaving), "...and it is gone after 12 frames")
+	check(story.call("snapshot").text_complete, "The line is visible before advancing")
+	var fading := [false]
+	var sample := func() -> void:
+		var leaving := story.get_node_or_null("Audio/VoiceLeaving") as AudioStreamPlayer
+		if leaving != null and leaving.stream == stream and leaving.playing and leaving.volume_linear < 1.0:
+			fading[0] = true
+	process_frame.connect(sample)
+	await _ui.press(MIDDLE)
+	await _ui.seconds(20.0 / 60.0)
+	process_frame.disconnect(sample)
+	check(fading[0], "Moving on fades the voice out")
+	check(not is_instance_valid(voice), "...and it is gone after 12 frames")
 	await _done(made[0])
 	# Lowered music and effects, and a kept voice.
 	made = await _story({"duck_music_for_voice": true, "duck_effects_for_voice": true, "keep_voice": true}, true)
 	story = made[1]
 	voice = story.get_node("Audio/Voice") as AudioStreamPlayer
 	check(voice.playing, "The voice plays again")
-	await _ui.frames(34)
+	await _ui.seconds(34.0 / 60.0)
 	check(absf(_duck_db(&"Effects") - linear_to_db(0.5)) < 0.05 and absf(_duck_db(&"Music") - linear_to_db(0.5)) < 0.05,
 		"Music and effects are at half while it plays: %.2f %.2f" % [_duck_db(&"Music"), _duck_db(&"Effects")])
 	stream = voice.stream
+	var beat: String = story.call("snapshot").beat
 	var at := voice.get_playback_position()
 	await _ui.press(MIDDLE)
 	await _ui.frames(2)
 	voice = story.get_node("Audio/Voice") as AudioStreamPlayer
-	check(story.get_node_or_null("Audio/VoiceLeaving") == null and voice.stream == stream and voice.playing
+	check(story.call("snapshot").beat != beat and story.get_node_or_null("Audio/VoiceLeaving") == null and voice.stream == stream and voice.playing
 		and voice.get_playback_position() > at, "With 'keep voice' the voice goes on over a silent next line")
 	voice.stop()
-	await _ui.frames(14)
+	await _ui.seconds(14.0 / 60.0)
 	var halfway := _duck_db(&"Effects")
-	await _ui.frames(30)
+	await _ui.seconds(30.0 / 60.0)
 	check(halfway < -0.5 and halfway > -5.5, "Once it ends they come back over the 32 frames: %.2f dB halfway" % halfway)
 	check(is_equal_approx(_duck_db(&"Effects"), 0.0), "...all the way: %.2f dB" % _duck_db(&"Effects"))
 	await _done(made[0])

@@ -65,6 +65,8 @@ static func ensure(root: String, language: String, scene := SCENE) -> Dictionary
 static func scenes(root: String) -> Array:
 	var names: Array = []
 	for file: String in DirAccess.get_files_at(root.path_join("script")):
+		if file.to_lower() == "__global.bin": # NeXAS global variable definitions, not a scene
+			continue
 		if file.ends_with(".bin") and not file.ends_with("_en.bin") and not file.begins_with("script"):
 			names.append(file.get_basename())
 	return names
@@ -114,7 +116,7 @@ static func build_scene(root: String, language: String, scene: String) -> Dictio
 	var parsed := Reader.new().parse(FileAccess.get_file_as_bytes(path))
 	if not parsed.get("ok", false):
 		return {"ok": false, "error": "%s: %s" % [path, parsed.get("error", "invalid script")]}
-	var graph := scene_graph(parsed, scene, context_for(root))
+	var graph := scene_graph(parsed, scene, context_for(root), root.path_join("voice"))
 	if not graph.ok:
 		return {"ok": false, "error": "%s: %s" % [path, graph.error]}
 	return {"ok": true, "manifest": {
@@ -139,7 +141,8 @@ static func context_for(root: String) -> RefCounted:
 
 ## {ok, entry, nodes}: the evaluator's blocks, cut at every line, with their calls turned into cues.
 ## `context` is the engine state the script starts from; the default is an untouched engine.
-static func scene_graph(script: Dictionary, scene: String, context: RefCounted = null) -> Dictionary:
+static func scene_graph(script: Dictionary, scene: String, context: RefCounted = null,
+		voice_directory := "user://game/voice") -> Dictionary:
 	if context == null:
 		context = Context.new()
 	var catalog: Dictionary = context.catalog
@@ -162,7 +165,7 @@ static func scene_graph(script: Dictionary, scene: String, context: RefCounted =
 				return {"ok": false, "error": "Paths reach block %d with different pictures selected" % block}
 			continue
 		heads[block] = {"plane": str(plane), "first": -1, "forward": -1}
-		var made := _block_nodes(graph.blocks[block], plane, scene, ordinals, catalog)
+		var made := _block_nodes(graph.blocks[block], plane, scene, ordinals, catalog, voice_directory)
 		if not made.ok:
 			return made
 		var first := nodes.size()
@@ -208,8 +211,8 @@ static func _first_node(heads: Dictionary, block: int) -> int:
 	return heads[block].first
 
 
-## Answers the language menu and joins a block to the next when nothing else leads there, so that a
-## node that only changes the picture exists only where paths meet.
+## Remove the startup choice already handled by the title. Merge blocks with a single
+## predecessor so picture-only nodes remain at branch joins.
 static func _join(blocks: Array) -> void:
 	for block: Dictionary in blocks:
 		if block.exit.kind == "choice" and is_language_menu(block.calls):
@@ -248,7 +251,7 @@ static func _ordinals(script: Dictionary) -> Dictionary:
 
 ## {ok, nodes, exits}: one block's nodes, whose "next" inside the block is filled by the caller.
 static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, ordinals: Dictionary,
-		catalog: Dictionary) -> Dictionary:
+		catalog: Dictionary, voice_directory: String) -> Dictionary:
 	var calls: Array = block.calls
 	var exit: Dictionary = block.exit
 	var nodes: Array = []
@@ -271,7 +274,7 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 				if mark in text and not mark in work.gaps:
 					work.gaps.append(mark)
 			var line := {"type": "line", "id": "%s:%04d" % [scene, ordinals[call.at]],
-				"text_index": indices[3], "speaker_index": indices[2], "voice": _voice(text),
+				"text_index": indices[3], "speaker_index": indices[2], "voice": _voice(text, voice_directory),
 				"character": call.args[0] if call.args[0] is int else -1, # row of fontcolor.dat
 				"after": [], "next": -1}
 			line.merge(work)
@@ -374,13 +377,13 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 	return {"ok": true, "nodes": nodes, "exits": exits}
 
 
-## The one menu the port answers itself: CONFIG already chose the language.
+## START and EXTRA present this menu before entering the localized graph.
 static func is_language_menu(calls: Array) -> bool:
 	var options: Array = []
 	for call: Dictionary in calls:
 		if call.native == MENU_CALLS[0]:
 			options.append_array(call.args.filter(func(value: Variant) -> bool: return value is String))
-	return options == ["日本語", "English"]
+	return options == Localized.OPENING_LABELS
 
 
 ## A command's cue, given the plane the script has selected: {} for no cue, null when it must stop.
@@ -445,7 +448,7 @@ static func _expression(at: int, row: int, catalog: Dictionary) -> Dictionary:
 		"page": found.page}
 
 
-static func _voice(text: String) -> String:
+static func _voice(text: String, voice_directory := "user://game/voice") -> String:
 	if not text.begins_with("@v"):
 		return ""
 	# The English append has one line written "@v@v100220" (the Japanese one is "@v100220"): read as the one voice.
@@ -453,10 +456,12 @@ static func _voice(text: String) -> String:
 	var end := start
 	while end < text.length() and text[end] >= "0" and text[end] <= "9":
 		end += 1
-	# A few voices carry a letter (01922B.ogg beside 01922.ogg): the same line said again by others.
+	# A letter can be a voice variant or the first letter of the dialogue, with no separator.
 	if end > start and end < text.length() and text[end].to_upper() >= "A" and text[end].to_upper() <= "Z" \
 			and text[end] < "\u0080":
-		end += 1
+		var variant := text.substr(start, end - start + 1).to_lower() + ".ogg"
+		if FileAccess.file_exists(voice_directory.path_join(variant)):
+			end += 1
 	return text.substr(start, end - start)
 
 

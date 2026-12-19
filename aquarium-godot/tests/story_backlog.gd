@@ -6,6 +6,9 @@ extends SceneTree
 const Driver := preload("res://tests/ui_driver.gd")
 const Saves := preload("res://story/story_saves.gd")
 const Progress := preload("res://story/story_progress.gd")
+const Settings := preload("res://config/settings.gd")
+const Table := preload("res://config/button_table.gd")
+const Localized := preload("res://presentation/localized_paths.gd")
 const LIST := Rect2(0, 0, 1860, 1034)
 
 var _failures := 0
@@ -38,10 +41,11 @@ func _story() -> Array:
 	var app := (load("res://app/main.tscn") as PackedScene).instantiate()
 	app.set("_saves", Saves.new("user://backlog-app-%d" % OS.get_process_id()))
 	app.set("_progress", Progress.new())
+	var settings := Settings.new("user://backlog-settings-%d.cfg" % OS.get_process_id())
+	settings.set_values({"option_477": false, "ui_language": "en"})
+	app.set("_settings", settings)
 	root.add_child(app)
 	await _ui.frames(10)
-	var settings = app.get("_settings")
-	settings.set_value("option_477", false)
 	app.call("_start_story", {}, "")
 	await _ui.seconds(1.5)
 	return [app, app.get("_screen")]
@@ -67,6 +71,27 @@ func _run() -> void:
 	var story: Control = made[1]
 	var backlog: Control = story.get_node("Backlog")
 	backlog.voice_requested.connect(func(voice: String, _character: int) -> void: _voices.append(voice))
+	# Keep the live runner, but test the no-history case before putting its log back.
+	var read_lines: Array[Dictionary] = story._runner.lines.duplicate()
+	var pending: Array = story._runner.pending.duplicate()
+	story._runner.lines.clear()
+	story._runner.pending.clear()
+	app._notice().clear()
+	story._open_backlog()
+	check(not backlog.visible and app._notice().message.is_empty(), "ordinary empty Backlog request is silent")
+	story._on_control_pressed(7)
+	check(not backlog.visible and app._notice().message == "There is no backlog."
+		and app._notice()._failed, "the explicit empty Backlog button presents the installed red notice")
+	var sound: AudioStreamPlayer = story.get("_failure_sounds")
+	check(sound != null and int(sound.get("played").get("fail", 0)) == 1, "the button plays one failure SE")
+	app._notice().clear()
+	story.run_command(4)
+	check(not backlog.visible and app._notice().message == "There is no backlog."
+		and sound != null and int(sound.get("played").get("fail", 0)) == 2,
+		"the assigned Backlog command shares the explicit button failure")
+	app._notice().clear()
+	story._runner.lines.assign(read_lines)
+	story._runner.pending.assign(pending)
 	var middle := Vector2(960, 400)
 	# read on until a line with a voice and enough lines are behind
 	for _step in 80:
@@ -76,10 +101,12 @@ func _run() -> void:
 			await _ui.drag(middle, middle + Vector2(0, -200), MOUSE_BUTTON_RIGHT)
 			var read: Array = backlog.get("_entries")
 			if backlog.visible and read.any(func(e: Dictionary) -> bool: return not str(e.voice).is_empty()) \
-					and read.size() > 8:
+					and read.size() > 8 and float(backlog.get("_offset")) > 160.0:
 				break
 			if backlog.visible:
+				await _ui.seconds(0.35)
 				await _ui.press(middle, MOUSE_BUTTON_RIGHT)
+				await _ui.seconds(0.35)
 	check(backlog.visible, "Right + up opens the backlog")
 	await _ui.frames(15)
 	var entries: Array = backlog.get("_entries")
@@ -134,13 +161,26 @@ func _run() -> void:
 		await _ui.press(Vector2(160, cell.position.y + 40))
 		check(_voices.size() == 1, "A click on the voice cell asks for its voice")
 
-	# the wheel scrolls
+	# CONFIG's Slow / Normal / Fast wheel radios map to 40 / 80 / 160 px in the
+	# original, regardless of which variable-height entry is at the top.
+	var settings = app.get("_settings")
+	var old_speed: int = settings.value("mouse_wheel_speed")
 	var offset := float(backlog.get("_offset"))
+	check(offset > 160.0, "Backlog can scroll all three steps without clipping")
+	await _ui.move(Vector2(1000, 500))
 	var picture := _ui.look(LIST)
-	await _ui.wheel(Vector2(1000, 500), true)
-	check(float(backlog.get("_offset")) < offset and _ui.look(LIST) != picture, "The wheel scrolls up and the picture changes")
-	await _ui.wheel(Vector2(1000, 500), false)
-	check(is_equal_approx(float(backlog.get("_offset")), offset), "...and back down")
+	var steps := {472: 40.0, 473: 80.0, 474: 160.0}
+	for row: int in steps:
+		settings.set_value("mouse_wheel_speed", row)
+		var expected: float = steps[row]
+		await _ui.wheel(Vector2(1000, 500), true)
+		check(is_equal_approx(offset - float(backlog.get("_offset")), expected),
+			"Wheel option %d moves the backlog up %d px" % [row, expected])
+		check(_ui.look(LIST) != picture, "Scrolling changes the rendered backlog")
+		await _ui.wheel(Vector2(1000, 500), false)
+		check(is_equal_approx(float(backlog.get("_offset")), offset),
+			"Wheel option %d moves down by the same step and clamps at the end" % row)
+	settings.set_value("mouse_wheel_speed", old_speed)
 
 	# the scroll bar drags
 	await _ui.drag(Vector2(1890, 1000), Vector2(1890, 300))
@@ -155,8 +195,76 @@ func _run() -> void:
 	var pill := Rect2(bar.global_position, bar.size * 1.0)
 	await _ui.move(pill.get_center())
 	check(await _ui.distinct_looks(pill, 0.8) > 1, "The pointer on BACK makes its pill pulse")
-	await _ui.press(pill.get_center())
+	var cancel := InputEventAction.new()
+	cancel.action = &"ui_cancel"
+	cancel.pressed = true
+	var old_beat: String = story.snapshot().beat
+	root.push_input(cancel, true)
+	check(backlog.visible and story.covered(), "BACK keeps the story covered while the backlog exits")
+	var accept := InputEventAction.new()
+	accept.action = &"ui_accept"
+	accept.pressed = true
+	root.push_input(accept, true)
+	check(story.snapshot().beat == old_beat and not story.get_node("Confirmation").visible,
+		"real viewport input does not advance the story or select a row during closure")
+	await _ui.seconds(0.4)
 	check(not backlog.visible, "BACK closes the backlog")
+	await _check_language_switch(app, story, backlog, middle)
 	app.queue_free()
 	await _ui.frames(2)
 	_finished = true
+
+
+## Change the language with the visible CONFIG controls, then reopen the backlog and hover BACK.
+func _check_language_switch(app: Control, story: Control, backlog: Control, middle: Vector2) -> void:
+	var chip := backlog.get("_help") as Label
+	var back_picture := 0
+	var descriptions: Array[String] = []
+	for lang: String in ["en", "jp"]:
+		var table := Table.new().load_table(Localized.table("user://game", lang, "button.dat"))
+		check(table.ok, "The original %s button table loads" % lang)
+		if not table.ok:
+			return
+		descriptions.append(table.rows[70][6])
+	check(descriptions[0] != descriptions[1], "The original backlog help differs across languages")
+	for row: int in [0, 561, 562]:
+		var language := "jp" if row == 561 else "en"
+		if row != 0:
+			var config_bar := backlog.get_node("SystemBar/Row67") as Control
+			await _ui.press(config_bar.get_global_rect().get_center())
+			await _ui.seconds(1.2)
+			var config := app.get_node_or_null("ConfigScreen") as Control
+			var option := config.get_node_or_null("Controls/Row%d" % row) as Control if config != null else null
+			check(option != null, "CONFIG shows the selector for %s (screen = %s)" % [language, app.get("_screen").name])
+			if option == null:
+				return
+			check(option.size.x > 0.0 and option.size.y > 0.0, "The selector occupies the viewport")
+			await _ui.press(option.get_global_rect().get_center())
+			await _ui.seconds(0.8)
+			config = app.get_node_or_null("ConfigScreen") as Control
+			check(config != null, "CONFIG reloads after selecting %s" % language)
+			if config == null:
+				return
+			var back := config.get_node("%Back") as Control
+			await _ui.press(back.get_global_rect().get_center())
+			await _ui.seconds(1.1)
+			check(app.get("_screen") == story and story.call("save_menu_assets").language == language \
+					and story.call("snapshot").language == "en",
+				"Returning from CONFIG updates only the interface to %s" % language)
+		await _ui.drag(middle, middle + Vector2(0, -200), MOUSE_BUTTON_RIGHT)
+		await _ui.seconds(0.35)
+		check(backlog.visible, "Reopen the backlog in %s" % language)
+		if not backlog.visible:
+			return
+		var back_bar := backlog.get_node("SystemBar/Row70") as Control
+		await _ui.move(back_bar.get_global_rect().get_center())
+		await _ui.seconds(0.35)
+		check(chip.visible and chip.text == descriptions[int(language == "jp")],
+			"Backlog shows %s BACK help after CONFIG (got: %s)" % [language, chip.text])
+		if chip.visible and row == 0:
+			back_picture = _ui.look(Rect2(1300, 900, 560, 125))
+		elif chip.visible and row == 561:
+			check(_ui.look(Rect2(1300, 900, 560, 125)) != back_picture,
+				"Changing language redraws the help area")
+		if row == 562:
+			await _ui.press(back_bar.get_global_rect().get_center())

@@ -6,10 +6,15 @@ extends RefCounted
 ## Layer motion follows the original's per-layer queue: a queued change waits for the one before it on the
 ## same property, and a "sync" holds the queue until the layer is still.
 
-signal sound_requested(name: String)
+signal sound_requested(name: String, volume: int)
+signal script_voice_requested(name: String, character: int, volume: int)
+signal loop_requested(channel: int, name: String, target: int, initial: int, seconds: float)
 signal fade_out_requested(channel: int, seconds: float) # a loop channel, or MUSIC_CHANNEL
 signal music_volume_requested(percent: int, seconds: float)
+signal music_fade_play_requested(track: int, from_percent: int, to_percent: int, seconds: float)
+signal restored # ephemeral renderer history must not cross a load or rollback
 
+const PerfCapture := preload("res://diagnostics/performance_capture.gd")
 const ObjectGroups := preload("res://story/object_groups.gd")
 const StandTable := preload("res://story/story_stand_table.gd")
 const SCREEN := Vector2(1920, 1080)
@@ -23,6 +28,7 @@ var layers := {} # id -> {kind, row|name+page, x, y, scale_x, scale_y, angle, al
 var fade := 0.0 # black cover
 var flash := 0.0 # white cover of Flash (0xE9): rises to its intensity and falls back, over the picture
 var loops := {} # channel -> sample name
+var loop_levels := {} # channel -> non-default script target in percent
 var music := -1
 ## The music's level in percent and the voices' (the engine variables BGM音量 and ボイス音量): the first goes back to
 ## 100 with each track, the second stays until the script sets it.
@@ -47,6 +53,7 @@ var stand_speed: int: # CONFIG's speed for standing sprite effects, 0 to 32
 		_stands.speed = clampi(value, 0, 32)
 # Passing effects.
 var transition: Variant = null # {from, frames, elapsed} to crossfade, or {rule, frames, elapsed, close} with black
+var mosaic_level := 0 # 0..256, white and coarse at 256; never kept in a save
 
 var _stands := StandTable.new()
 var _awaited: Variant = null # the place whose sprite the timeline waits for, -1 for all
@@ -60,6 +67,7 @@ var _clickable := false # a click may end that wait
 var _waiting := false # the timeline waits for the layers to be still
 var _tweens: Array[Dictionary] = []
 var _jitters: Array[Dictionary] = []
+var _screen_shake_random := RandomNumberGenerator.new()
 var _queues := {} # layer id -> cues not started yet
 var _pulse_clocks := {} # layer id -> {pulse|sway|drift: frames since it began}
 var _ages := {} # effect layer id -> frames its .spm sequence has been running
@@ -114,9 +122,15 @@ func picture() -> Dictionary:
 			shown.offsets[jitter.target] = StandTable.shake_offset(jitter.direction, jitter.size, jitter.period,
 				jitter.frames, jitter.elapsed)
 			continue
+		if jitter.has("offsets"):
+			shown.offsets[jitter.target] = jitter.offsets[int(jitter.elapsed)]
+			continue
 		var phase := int(jitter.elapsed / jitter.period) % 4
 		var side := 1.0 if phase == 0 else -1.0 if phase == 2 else 0.0
-		shown.offsets[jitter.target] = Vector2(jitter.x, jitter.y) * side
+		# Screen shake uses an integer decay; layer shakes have their own clock and curve.
+		var strength: int = jitter.strength
+		var amplitude := strength - int(float(strength) * floorf(jitter.elapsed) / float(jitter.frames))
+		shown.offsets[jitter.target] = Vector2.ONE * amplitude * side
 	return shown
 
 
@@ -131,20 +145,39 @@ func _animate(layer: Dictionary, clocks: Dictionary) -> void:
 		layer["wave"] = wave_at(layer.raster, clocks.raster)
 	if layer.has("pulse"):
 		var pulse: Dictionary = layer.pulse
-		var swing: float = (1.0 - cos(TAU * clocks.pulse / float(pulse.frames))) / 2.0
-		layer.scale_x = lerpf(pulse.from_x, pulse.x, swing)
-		layer.scale_y = lerpf(pulse.from_y, pulse.y, swing)
+		var tick := floori(float(clocks.pulse))
+		var base_x := int(float(layer.scale_x) * 256.0)
+		var base_y := int(float(layer.scale_y) * 256.0)
+		var x := _swing_sample(int(pulse.from_x), int(pulse.x), int(pulse.frames), tick)
+		var y := _swing_sample(int(pulse.from_y), int(pulse.y), int(pulse.frames), tick)
+		layer.scale_x = (base_x * x / 256) / 256.0
+		layer.scale_y = (base_y * y / 256) / 256.0
 	if layer.has("sway"):
-		var sway: Dictionary = layer.sway
-		var swing: float = (1.0 - cos(TAU * (clocks.sway + sway.start) / float(sway.frames))) / 2.0
-		layer.angle = lerpf(sway.from_deg, sway.to_deg, swing)
+		var age := floori(float(clocks.sway))
+		if age > 0:
+			var sway: Dictionary = layer.sway
+			layer.angle = _sway_units(sway, int(sway.phase) + age) * 360.0 / 65536.0
 	if layer.has("drift"):
-		var drift: Dictionary = layer.drift
-		var ramp: float = drift.ramp
-		var clock: float = clocks.drift
-		var travelled: float = clock - ramp / 2.0 if clock >= ramp else clock * clock / (2.0 * ramp)
-		layer.x += drift.x * travelled
-		layer.y += drift.y * travelled
+		_apply_drift(layer, clocks.drift)
+
+
+func _apply_drift(layer: Dictionary, clock: float) -> void:
+	var drift: Dictionary = layer.drift
+	var ramp: float = drift.ramp
+	var travelled: float = clock - ramp / 2.0 if clock >= ramp else clock * clock / (2.0 * ramp)
+	layer.x += drift.x * travelled
+	layer.y += drift.y * travelled
+
+
+func _stop_drift(id: int) -> void:
+	var layer: Dictionary = layers[id]
+	if not layer.has("drift"):
+		return
+	# The original integrates velocity into the position (FUN_006a35f0); a new velocity
+	# or an absolute move starts from the position reached so far.
+	_apply_drift(layer, _pulse_clocks[id].drift)
+	layer.erase("drift")
+	_restart_clock(id, "drift")
 
 
 ## Starts the clock of one endless motion, or drops it with the motion; the others run on.
@@ -187,6 +220,8 @@ func state() -> Dictionary:
 		"ended": ended}
 	if music_volume != 100:
 		kept["music_volume"] = music_volume # left out at the default, so recorded states keep their shape
+	if not loop_levels.is_empty():
+		kept["loop_levels"] = loop_levels.duplicate()
 	if voice_volume != 100:
 		kept["voice_volume"] = voice_volume
 	if input_locked:
@@ -216,6 +251,7 @@ func restore(saved: Dictionary) -> void:
 	fade = saved.fade
 	flash = saved.get("flash", 0.0)
 	loops = saved.loops.duplicate()
+	loop_levels = saved.get("loop_levels", {}).duplicate()
 	music = saved.music
 	music_volume = saved.get("music_volume", 100)
 	voice_volume = saved.get("voice_volume", 100)
@@ -242,9 +278,23 @@ func restore(saved: Dictionary) -> void:
 			_movie_ages[id] = float(layers[id].frames) # a restored movie rests on its last picture
 		if layers[id].kind == "spm":
 			_ages[id] = 0.0
+		if layers[id].has("pulse") and not layers[id].pulse.has("fixed_point"):
+			# Legacy ScaleSwingObject overwrote the base with its minimum.
+			var old: Dictionary = layers[id].pulse
+			if is_equal_approx(float(layers[id].scale_x), float(old.from_x)):
+				layers[id].scale_x = 1.0
+			if is_equal_approx(float(layers[id].scale_y), float(old.from_y)):
+				layers[id].scale_y = 1.0
+			layers[id]["pulse"] = _fixed_pulse(int(old.frames), float(old.from_x) * 100.0,
+				float(old.from_y) * 100.0, float(old.x) * 100.0, float(old.y) * 100.0)
+		if layers[id].has("sway") and not layers[id].sway.has("phase"):
+			# Older renderer states kept a cosine offset, not the native integer phase.
+			var sway: Dictionary = layers[id].sway
+			sway["phase"] = _sway_start(sway, float(layers[id].angle))
 		for kind: String in ["pulse", "sway", "drift", "shake", "raster"]:
 			_restart_clock(id, kind)
 	_committed = picture()
+	restored.emit()
 
 
 ## state() as it will be once all running motion has arrived.
@@ -312,21 +362,64 @@ func advance(frames: float) -> void:
 		_committed = picture()
 
 
-## RasterXObject at `age` frames (FUN_0061aa00, 0x7CD060): amplitude and speed come up from 0 over its ramp and
-## the wave's clock gains 64 of 65536 parts of a turn per frame for each unit of speed. Line y is moved by
-## amplitude * sin(turn), turn = (y * frequency * 8 + clock) / 65536.
+## RasterXObject uses integer counters. FUN_0061aa00 adds the current speed to the
+## phase before advancing the counters; each speed unit is 64 of 65536 parts of a turn.
 static func wave_at(raster: Dictionary, age: float) -> Dictionary:
-	var ramp := maxf(float(raster.frames), 1.0)
-	var done := minf(age / ramp, 1.0)
-	var clock := 64.0 * float(raster.speed) * (age * done / 2.0 if age < ramp else ramp / 2.0 + age - ramp)
-	return {"amplitude": float(raster.amplitude) * done, "frequency": float(raster.frequency),
-		"clock": fmod(clock, 65536.0)}
+	var ramp := maxi(int(raster.frames), 1)
+	var ticks := maxi(floori(age), 0)
+	var rising := mini(ticks, ramp)
+	var speed := int(raster.speed)
+	var phase := (ticks - rising) * speed
+	for tick in rising:
+		phase += speed * tick / ramp
+	return {"amplitude": int(raster.amplitude) * rising / ramp, "frequency": raster.frequency,
+		"clock": (64 * phase) & 0xFFFF}
+
+
+## Native swing kernel (0x6a2e80), shared by angle and scale, uses a Q10 sine table.
+static func _swing_sample(from: int, to: int, period: int, tick: int) -> int:
+	var phase := posmod(tick, period) * 65536 / period
+	var sample := int(1024.0 * sin(TAU * phase / 65536.0))
+	var span := to - from
+	return to - (span + ((span * sample + 512) >> 10)) / 2
+
+
+static func _sway_units(sway: Dictionary, tick: int) -> int:
+	return _swing_sample(int(float(sway.from_deg) * 65536.0 / 360.0),
+		int(float(sway.to_deg) * 65536.0 / 360.0), int(sway.frames), tick)
+
+
+static func _fixed_pulse(period: int, from_x: float, from_y: float, x: float, y: float) -> Dictionary:
+	return {"frames": period, "from_x": int(from_x * 256.0 / 100.0),
+		"from_y": int(from_y * 256.0 / 100.0), "x": int(x * 256.0 / 100.0),
+		"y": int(y * 256.0 / 100.0), "fixed_point": true}
+
+
+## The earliest native phase whose integer angle is closest to the current one.
+static func _sway_start(sway: Dictionary, angle: float) -> int:
+	var target := int(angle * 65536.0 / 360.0)
+	var best := 0
+	var distance := absi(_sway_units(sway, 0) - target)
+	for tick in range(1, int(sway.frames)):
+		if distance == 0:
+			break
+		var difference := absi(_sway_units(sway, tick) - target)
+		if difference < distance:
+			distance = difference
+			best = tick
+	return best
 
 
 ## How much of the picture a running rule transition lets through, 0 to 1.
 func wipe_progress() -> float:
 	var done := clampf(transition.elapsed / float(transition.frames), 0.0, 1.0)
 	return 1.0 - done if transition.get("close", false) else done
+
+
+## PlayMovie takes primary/secondary presses even when the surrounding script disabled
+## narrative input. An ordinary movie object waiting for completion is not such a modal.
+func full_movie_takes_input() -> bool:
+	return _awaited_movie >= 0 and _movie_click and layers[_awaited_movie].get("full", false)
 
 
 ## The player's click while the text is held back. Transitions and motions are waited for to the end.
@@ -355,6 +448,7 @@ func complete() -> void:
 	_finish_movies()
 	_settle_layers()
 	_stands.land(-1)
+	_groups.finish_fades()
 	for tween: Dictionary in _tweens:
 		_apply(tween, tween.to)
 	for plane: Variant in _planes.values():
@@ -422,6 +516,7 @@ func _clear_passing() -> void:
 	_queues.clear()
 	_later.clear()
 	transition = null
+	mosaic_level = 0
 	_sound_left.clear()
 	_music_left = 0.0
 	_blocked = 0.0
@@ -441,13 +536,19 @@ func _dispatch(audible: bool) -> void:
 		_committed = picture()
 
 
+static func transition_frames(frames: int, speed: int) -> int:
+	return (32 - speed) * frames / 16
+
+
 func _run(cue: Dictionary, audible: bool) -> void:
+	if PerfCapture.current != null and not cue.has("plane"):
+		PerfCapture.current.cue_run(cue.c)
 	if cue.has("plane"):
 		_run_on_plane(cue, audible)
 		return
 	var length := int(cue.get("frames", 0))
-	if str(cue.c) in ["crossfade", "wipe", "flash", "fade"]:
-		length = (32 - effect_speed) * length / 16
+	if str(cue.c) in ["crossfade", "wipe", "flash", "fade", "mosaic_reveal"]:
+		length = transition_frames(length, effect_speed)
 	var blocks := bool(cue.get("wait", false))
 	var id := int(cue.get("id", 0))
 	match str(cue.c):
@@ -457,6 +558,14 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			_committed = picture()
 			blocks = true
 		"crossfade":
+			# Before creating a crossfade, FUN_005a1140 ends the active screen filter counter.
+			# B4(0, 0) does this too: aqu_03_04 uses it to swap the picture at solid white.
+			if transition == null:
+				for tween: Dictionary in _tweens:
+					if tween.path == ["flash", "filter"]:
+						_apply(tween, tween.to)
+						_tweens.erase(tween)
+						break
 			if length > 0:
 				transition = {"from": _committed, "frames": length, "elapsed": 0.0}
 				if cue.has("mask"): # RuleCrossFade: the new picture comes in through RuleNN.fil
@@ -465,6 +574,14 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			# The picture being faded in carries no black cover.
 			_drop_tweens(["fade"])
 			fade = 0.0
+		"mosaic_reveal":
+			# CMosaicFade colors and reduces the uncovered picture in its own pass.
+			_drop_tweens(["fade"])
+			_drop_tweens(["flash"])
+			fade = 0.0
+			flash = 0.0
+			mosaic_level = 256 if length > 0 else 0
+			_tween(["mosaic_level"], 256.0, 0.0, length)
 		"wipe":
 			var close := bool(cue.get("close", false))
 			if length > 0:
@@ -494,6 +611,17 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			_tween(["blur_zoom"], blur_zoom, float(cue.zoom), length)
 		"flash":
 			_tween(["flash"], flash, cue.to / 100.0, length)
+		"filter_flash":
+			# Keep the Flash filter distinguishable from the CFade cover while it is moving.
+			# Both still draw and save through the same white cover.
+			_drop_tweens(["flash"])
+			_tween(["flash", "filter"], flash, cue.to / 100.0, length)
+		"visual_flash":
+			# FUN_0065db70 scales a background's own color counter, not the screen transition clock.
+			if background == null:
+				return
+			_tween(["background", "white_level"], float(background.get("white_level", 0)),
+				float(int(cue.to * 256.0 / 100.0)), length)
 		"fade":
 			if cue.to == 0 and fade == 0.0 and flash == 0.0:
 				if cue.get("white", false):
@@ -508,6 +636,8 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			_drop_tweens(["screen_zoom"]) # seen on the original: the new picture comes at 100 %
 			screen_zoom = 1.0
 			background = {"row": cue.row, "x": cue.x, "y": cue.y, "zoom": cue.zoom, "gray": cue.gray}
+			if cue.get("warm", false):
+				background["warm"] = true
 		"zoom":
 			if background != null:
 				background.zoom = cue.zoom
@@ -519,11 +649,13 @@ func _run(cue: Dictionary, audible: bool) -> void:
 						target = background[axis] + target.offset
 					_tween(["background", axis], background[axis], target, length, cue.get("ease", 0))
 		"shake":
-			_jitter(SCREEN_TARGET, cue.strength, cue.strength, length, cue.period)
+			_screen_shake(cue.strength, length, cue.period)
 		"layer":
 			_forget_layer(id)
 			layers[id] = _new_layer("cg", cue.x, cue.y)
 			layers[id]["row"] = cue.row
+			if cue.get("warm", false):
+				layers[id]["warm"] = true
 		"icon":
 			_forget_layer(id)
 			layers[id] = _new_layer("spm", _in_world(cue.x, "x", id), _in_world(cue.y, "y", id))
@@ -536,6 +668,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			layers[id]["alpha"] = 0.0 # Effects start unseen and are faded in.
 			_ages[id] = 0.0
 		"movie":
+			blocks = false # The movie owns its wait; a second duration timer would survive a manual skip.
 			_forget_layer(id)
 			layers[id] = _new_layer("movie", cue.x, cue.y)
 			for field: String in ["name", "media", "frames", "w", "h", "scale"]:
@@ -546,7 +679,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			_movie_ages[id] = 0.0 if audible else float(cue.frames)
 			if cue.get("wait", false) and audible:
 				_awaited_movie = id # PlayMovie holds the script until the video is over
-				_movie_click = true # a click ends it: whether the original allows that was not recorded
+				_movie_click = true # the native movie state (0x636d60) accepts an input edge, independent of Skip mode
 		"movie_wait":
 			if layers.has(id) and not _movie_done(id):
 				_awaited_movie = id
@@ -589,13 +722,12 @@ func _run(cue: Dictionary, audible: bool) -> void:
 				_queues.get_or_add(id, []).append(cue)
 		"pulse":
 			if layers.has(id):
-				var pulse := {"frames": length, "from_x": cue.from_x / 100.0, "from_y": cue.from_y / 100.0,
-					"x": cue.x / 100.0, "y": cue.y / 100.0}
-				layers[id]["scale_x"] = pulse.from_x
-				layers[id]["scale_y"] = pulse.from_y
 				if length > 0:
-					layers[id]["pulse"] = pulse
-					_restart_clock(id, "pulse")
+					layers[id]["pulse"] = _fixed_pulse(length, float(cue.from_x), float(cue.from_y),
+						float(cue.x), float(cue.y))
+				else:
+					layers[id].erase("pulse")
+				_restart_clock(id, "pulse")
 			blocks = false
 		"wait_motion":
 			_waiting = _layers_moving() or _stands.moving(-1)
@@ -618,7 +750,10 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			if length > 0:
 				_sound_left.append(float(length)) # the importer measured the file; WaitSE waits for it
 			if audible:
-				sound_requested.emit(cue.name)
+				sound_requested.emit(cue.name, int(cue.get("volume", 100)))
+		"voice":
+			if audible:
+				script_voice_requested.emit(cue.name, int(cue.character), voice_volume)
 		"wait_screen":
 			# WaitVisual (FUN_0065df90): wait mode 0x100 until what the screen is doing is done.
 			length = ceili(_screen_left())
@@ -647,17 +782,31 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			length = ceili(_music_left)
 			blocks = true
 		"loop":
-			loops[cue.key] = cue.name
+			# SEFadePlay with the script's default flags leaves an active channel alone.
+			var key: int = cue.key
+			if not loops.has(key):
+				var target := int(cue.get("volume", 100))
+				loops[key] = cue.name
+				if target != 100:
+					loop_levels[key] = target
+				if audible:
+					loop_requested.emit(key, cue.name, target, int(cue.get("from", target)), length / 60.0)
 		"loop_stop":
 			for key: int in loops.keys():
 				if cue.key < 0 or key == cue.key:
 					if audible and length > 0:
 						fade_out_requested.emit(key, length / 60.0)
 					loops.erase(key)
+					loop_levels.erase(key)
 		"music":
-			music = cue.track
-			music_volume = 100 # BGMPlay stores its own volume argument in BGM音量; every scripted one but three is 100
-			_music_left = 0.0
+			var fade_play := cue.has("from")
+			# An explicit play level does not replace the same track at a nonzero level.
+			if (not fade_play and not cue.has("volume")) or music != int(cue.track) or music_volume == 0:
+				music = cue.track
+				music_volume = int(cue.get("volume", 100))
+				_music_left = 0.0
+				if audible and fade_play:
+					music_fade_play_requested.emit(music, int(cue.from), music_volume, length / 60.0)
 		"music_stop":
 			if audible and length > 0 and music >= 0:
 				fade_out_requested.emit(MUSIC_CHANNEL, length / 60.0)
@@ -693,6 +842,7 @@ func _start(cue: Dictionary) -> void:
 	var length := int(cue.frames)
 	match str(cue.c):
 		"move":
+			_stop_drift(id) # MoveObject clears the speed before starting its absolute tween.
 			_layer_tween(id, "x", _in_world(cue.x, "x", id), length)
 			_layer_tween(id, "y", _in_world(cue.y, "y", id), length)
 		"scale":
@@ -714,16 +864,15 @@ func _start(cue: Dictionary) -> void:
 		"sway":
 			layers[id].erase("sway")
 			if length > 0 and (cue.from_deg != 0 or cue.to_deg != 0):
-				var upright := clampf(-cue.from_deg / float(cue.to_deg - cue.from_deg), 0.0, 1.0) \
-					if cue.to_deg != cue.from_deg else 0.0
-				layers[id]["sway"] = {"frames": length, "from_deg": cue.from_deg, "to_deg": cue.to_deg,
-					"start": acos(1.0 - 2.0 * upright) / TAU * length}
+				var sway := {"frames": length, "from_deg": cue.from_deg, "to_deg": cue.to_deg}
+				sway["phase"] = _sway_start(sway, float(layers[id].angle))
+				layers[id]["sway"] = sway
 			_restart_clock(id, "sway")
 		"raster":
 			layers[id]["raster"] = {"amplitude": cue.amplitude, "frequency": cue.frequency, "speed": cue.speed, "frames": length}
 			_restart_clock(id, "raster")
 		"drift":
-			layers[id].erase("drift")
+			_stop_drift(id)
 			if cue.x != 0 or cue.y != 0: # hundredths of a pixel per frame
 				layers[id]["drift"] = {"x": cue.x / 100.0, "y": cue.y / 100.0, "ramp": length}
 			_restart_clock(id, "drift")
@@ -883,20 +1032,45 @@ func _drop_tweens(prefix: Array) -> void:
 		return tween.path.slice(0, prefix.size()) != prefix))
 
 
-func _jitter(target: int, x: float, y: float, length: int, period: int) -> void:
+func _screen_shake(strength: int, length: int, period: int) -> void:
 	if length > 0:
-		_jitters.append({"target": target, "x": x, "y": y, "frames": length, "elapsed": 0.0,
-			"period": maxi(period, 1)})
+		var jitter := {"target": SCREEN_TARGET, "strength": strength, "frames": length, "elapsed": 0.0,
+			"period": maxi(period, 1)}
+		# Every story call uses random direction (flag 1) and one update per direction.
+		if period == 1:
+			jitter["offsets"] = _screen_shake_offsets(strength, length)
+		_jitters.append(jitter)
+
+
+## FUN_0061bdf0 with the story's one-tick period. The first sample is the opposite endpoint;
+## following samples use the previous endpoint before drawing the next angle. Both axes use the
+## original's 8-bit fixed-point direction and integer decay. Drawing never takes another random value.
+func _screen_shake_offsets(strength: int, length: int) -> PackedVector2Array:
+	var offsets := PackedVector2Array()
+	offsets.resize(length)
+	var next := Vector2i.ZERO
+	for tick in length:
+		var turn := _screen_shake_random.randi_range(0, 0xFFFF)
+		if tick % 2 == 0:
+			turn = (turn + 0x8000) & 0xFFFF
+		var angle := float(turn) * TAU / 65536.0
+		var previous := next
+		next = Vector2i((int(cos(angle) * 1024.0) + 2) >> 2, (int(sin(angle) * 1024.0) + 2) >> 2)
+		var direction := next if tick == 0 else previous
+		var amplitude := strength - int(float(strength) * (tick + 1) / length)
+		offsets[tick] = Vector2(int(float(-direction.x * amplitude) / 256.0),
+			int(float(-direction.y * amplitude) / 256.0))
+	return offsets
 
 
 ## Motion is linear unless a curve is given (the pan's, as the standing sprites have it).
-## Frames until the running crossfade, rule transition, fade or flash has ended.
+## Frames until the running screen effects have ended.
 func _screen_left() -> float:
 	var left := 0.0
 	if transition != null:
 		left = float(transition.frames) - float(transition.elapsed)
 	for tween: Dictionary in _tweens:
-		if tween.path[0] in ["fade", "flash", "screen_zoom", "blur_level", "blur_zoom"]:
+		if tween.path[0] in ["fade", "flash", "mosaic_level", "screen_zoom", "blur_level", "blur_zoom"]:
 			left = maxf(left, tween.frames - tween.elapsed)
 	return maxf(left, 0.0)
 
@@ -946,6 +1120,9 @@ func _apply(tween: Dictionary, value: float) -> void:
 			fade = value
 		"flash":
 			flash = value
+		"mosaic_level":
+			# FUN_006cf110 draws from a whole-tick counter, not an interpolated fraction.
+			mosaic_level = 0 if value <= 0.0 else 256 - floori(256.0 * floorf(tween.elapsed) / tween.frames)
 		"screen_zoom":
 			screen_zoom = value
 		"blur_level":
@@ -956,7 +1133,16 @@ func _apply(tween: Dictionary, value: float) -> void:
 			plane_offset[path[1]] = value
 		"background":
 			if background != null:
-				background[path[1]] = value
+				if path[1] == "white_level":
+					var level := int(tween.to)
+					if tween.frames > 0 and tween.elapsed < tween.frames:
+						level = int(tween.from) + int((tween.to - tween.from) * floorf(tween.elapsed) / tween.frames)
+					if level > 0:
+						background.white_level = level
+					else:
+						background.erase("white_level")
+				else:
+					background[path[1]] = value
 		"layers":
 			if layers.has(path[1]):
 				layers[path[1]][path[2]] = value

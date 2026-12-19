@@ -33,3 +33,24 @@ __pycache__/
 # Screenshots shown in the README. They are pictures of the game running, kept
 # at their native 1920x1080 so the README can scale them in HTML.
 !docs/screenshots/**
+
+# Local signing material stays out of source, exports and development archives.
+.android-signing/
+*.jks
+*.keystore
+*.p12
+*.tar.age
+
+# Private notes, diagnostics and exports. The bundled addon is unaffected.
+/AGENTS.md
+/CLAUDE.md
+/Validation/
+/Tools/
+/LocalProfile/
+performance-latest.json
+performance-next-launch
+*.apk
+*.aab
+*.pck
+/aquarium-godot/export_app_icon.png
+/aquarium-godot/export_app_icon.png.import
