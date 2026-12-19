@@ -118,6 +118,11 @@ func install(source: String, target: String, progress: Callable = Callable(), re
 	var marker := target.path_join("manifest.json")
 	if FileAccess.file_exists(marker) and DirAccess.remove_absolute(marker) != OK:
 		return _fail("write", marker.get_file(), "Could not reset the installation marker.")
+	# Converted graphs read files from several packs. Retire them before any pack changes, so neither a
+	# repair nor an interrupted one keeps a graph built from the old files.
+	if archives.values().any(func(archive: Dictionary) -> bool: return not archive.reuse) \
+			and not StoryImporter.discard_prepared():
+		return _fail("write", "story", "Could not reset the prepared story data.")
 
 	var done_bytes := 0
 	for pack: String in ORDER:

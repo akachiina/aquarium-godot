@@ -12,6 +12,7 @@ const Job := preload("res://installation/install_job.gd")
 const Installer := preload("res://installation/game_installer.gd")
 const FolderCheck := preload("res://installation/folder_check.gd")
 const Assets := preload("res://presentation/game_assets.gd")
+const StoryImporter := preload("res://installation/story_importer.gd")
 
 const TARGET := "user://recovery_game"
 
@@ -75,6 +76,8 @@ func _quick() -> void:
 		"a packed total does not block resume; the worker validates the remaining size")
 	DirAccess.remove_absolute(source.path_join("Voice.pac"))
 	_check(FolderCheck.check(source, remaining, target).state == "missing_pac", "resume still needs the original files")
+	_check_discard_prepared()
+	await _check_graph_retirement()
 	# progress never goes back and only the manifest makes it whole
 	job.report("unpack", "a", 0.5)
 	job.report("unpack", "a", 0.2)
@@ -142,6 +145,186 @@ func _check_repair_picker(source: String, target: String) -> void:
 	await process_frame
 
 
+## Retiring the converted graphs removes the folder with its stamp and tolerates a folder left by an
+## interrupted earlier retirement. A scratch folder keeps the profile's own story data untouched.
+func _check_discard_prepared() -> void:
+	var folder := "user://recovery_quick/story"
+	var retired := folder + ".retired"
+	DirAccess.make_dir_recursive_absolute(folder)
+	DirAccess.make_dir_recursive_absolute(retired.path_join("left"))
+	_write_fixture(folder.path_join("aqu_01_01_en.json"), "{}")
+	_write_fixture(folder.path_join("prepared"), "0")
+	_write_fixture(retired.path_join("left/aqu_01_01_jp.json"), "{}")
+	_check(StoryImporter.discard_prepared(folder), "converted graphs can be retired")
+	_check(not DirAccess.dir_exists_absolute(folder) and not DirAccess.dir_exists_absolute(retired),
+		"no graph, stamp or retired folder remains")
+	_check(StoryImporter.discard_prepared(folder), "retiring nothing succeeds")
+
+
+## The installer retires converted graphs before it extracts any pack again, and only then. Synthetic packs
+## with one file each reach the title stage, which fails without the original title sheet; the graphs are
+## stand-in files, so these checks need neither the game nor a converted script.
+func _check_graph_retirement() -> void:
+	var story := StoryImporter.DIRECTORY
+	if DirAccess.dir_exists_absolute(story):
+		_check(false, "the graph retirement checks need a fresh profile")
+		return
+	var base := ProjectSettings.globalize_path("user://recovery_graphs")
+	var source := base.path_join("source")
+	var target := base.path_join("game")
+	_remove_tree(base)
+	DirAccess.make_dir_recursive_absolute(source)
+	FileAccess.open(source.path_join("Aquarium.exe"), FileAccess.WRITE).close()
+	for pack: String in Installer.PACKS:
+		_write_pac(source.path_join(pack + ".pac"), {"%s.txt" % pack.to_lower(): pack.to_utf8_buffer()})
+	var job := Job.new()
+	var graph := story.path_join("aqu_01_01_en.json")
+	var movie := target.path_join("movie/movie.txt")
+
+	_place_graphs()
+	var result := await _run(job, source, target)
+	_check(result.code == "title" and FileAccess.file_exists(movie), "the synthetic install extracts every pack (%s)" % result.code)
+	_check(not FileAccess.file_exists(graph) and not StoryImporter.prepared(), "extracting packs retires earlier graphs")
+
+	_place_graphs()
+	var stamp_time := FileAccess.get_modified_time(graph)
+	result = await _run(job, source, target)
+	_check(result.code == "title" and FileAccess.file_exists(graph) and StoryImporter.prepared()
+		and FileAccess.get_modified_time(graph) == stamp_time, "an intact resume keeps the graphs (%s)" % result.code)
+
+	result = await _run(job, source, target, true)
+	_check(result.code == "title" and not FileAccess.file_exists(graph), "a title repair retires the graphs")
+
+	# Stopped before the first pack: the graphs are already gone, and the resume cannot bring old ones back.
+	_place_graphs()
+	DirAccess.remove_absolute(movie)
+	var stop := StopAtFirstPack.new()
+	Installer.new().install(source, target, Callable(), false, stop)
+	_check(stop.code == "cancelled" and not FileAccess.file_exists(graph), "a stopped re-extraction leaves no old graph (%s)" % stop.code)
+	result = await _run(job, source, target)
+	_check(result.code == "title" and FileAccess.file_exists(movie) and not FileAccess.file_exists(graph),
+		"the restarted install restores the movie and still has no old graph")
+
+	# A pack that fails mid-extraction: the graphs were retired before anything changed on disk.
+	_place_graphs()
+	DirAccess.remove_absolute(movie)
+	_write_pac(source.path_join("Movie.pac"), {"movie.txt": "Movie".to_utf8_buffer()}, true)
+	result = await _run(job, source, target)
+	_check(result.code == "extract" and not FileAccess.file_exists(graph) and not Installer.is_installed(target),
+		"a failed re-extraction leaves no old graph and no install marker (%s)" % result.code)
+
+	# A corrupt index is found before anything changes, so the graphs stay.
+	_place_graphs()
+	_write_fixture(source.path_join("Movie.pac"), "Not a PAC archive")
+	result = await _run(job, source, target)
+	_check(result.code == "corrupt" and FileAccess.file_exists(graph), "a preflight failure leaves the graphs (%s)" % result.code)
+	StoryImporter.discard_prepared()
+	_remove_tree(base)
+
+
+## Answers the installer's progress calls and stops it at its first pack.
+class StopAtFirstPack:
+	var code := ""
+
+	func stopped() -> bool:
+		return true
+
+	func report(_stage: String, _detail: String, _fraction: float) -> void:
+		pass
+
+	func pack_ready(_pack: String) -> void:
+		pass
+
+	func fail(failure: String, _detail: String) -> void:
+		code = failure
+
+
+func _place_graphs() -> void:
+	DirAccess.make_dir_recursive_absolute(StoryImporter.DIRECTORY)
+	_write_fixture(StoryImporter.DIRECTORY.path_join("aqu_01_01_en.json"), "{}")
+	_write_fixture(StoryImporter.STAMP, str(preload("res://story/story_graph_data.gd").VERSION))
+
+
+## A PACv7 archive with stored entries. The index uses the identity Huffman tree (every byte is its own
+## eight-bit code), inverted as the reader expects. `broken` stores data that cannot be unpacked.
+static func _write_pac(path: String, files: Dictionary, broken := false) -> void:
+	var body := PackedByteArray()
+	var index := PackedByteArray()
+	for name: String in files:
+		var data: PackedByteArray = files[name]
+		var entry := PackedByteArray()
+		entry.resize(0x4C)
+		entry.fill(0)
+		var raw := name.to_utf8_buffer()
+		for i in raw.size():
+			entry[i] = raw[i]
+		entry.encode_u32(0x40, 12 + body.size())
+		entry.encode_u32(0x44, data.size() + (1 if broken else 0))
+		entry.encode_u32(0x48, data.size())
+		index.append_array(entry)
+		body.append_array(data)
+	var bits: Array[int] = []
+	_tree_bits(bits, 0, 0)
+	for value in index:
+		for shift in range(7, -1, -1):
+			bits.append((value >> shift) & 1)
+	var encoded := PackedByteArray()
+	encoded.resize((bits.size() + 7) / 8)
+	encoded.fill(0)
+	for i in bits.size():
+		if bits[i] != 0:
+			encoded[i / 8] |= 0x80 >> (i % 8)
+	for i in encoded.size():
+		encoded[i] = (~encoded[i]) & 0xFF
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_buffer("PACv".to_ascii_buffer())
+	file.store_32(files.size())
+	file.store_32(7)
+	file.store_buffer(body)
+	file.store_buffer(encoded)
+	file.store_32(encoded.size())
+	file.close()
+
+
+static func _tree_bits(bits: Array[int], prefix: int, depth: int) -> void:
+	if depth == 8:
+		bits.append(0)
+		for shift in range(7, -1, -1):
+			bits.append((prefix >> shift) & 1)
+		return
+	bits.append(1)
+	_tree_bits(bits, prefix << 1, depth + 1)
+	_tree_bits(bits, (prefix << 1) | 1, depth + 1)
+
+
+## A graph built while a movie was missing kept a blocked node after the movie came back, because its
+## script hash had not changed. A repair that extracts the pack again must rebuild it.
+func _check_graph_dependencies(job: Job, original: String, target: String) -> void:
+	var scene := "aqu_01_03"
+	var movie := target.path_join("movie/cg03movie.wmv")
+	if not FileAccess.file_exists(movie):
+		_check(false, "the reference install has the movie used by the graph check")
+		return
+	var blocked := func(manifest: Dictionary) -> int:
+		return manifest.nodes.filter(func(node: Dictionary) -> bool: return not node.blocked.is_empty()).size()
+	var fresh: Dictionary = StoryImporter.build_scene(target, "en", scene)
+	_check(fresh.ok, "the scene converts from the complete install")
+	DirAccess.remove_absolute(movie)
+	DirAccess.remove_absolute(StoryImporter.manifest_path("en", scene))
+	var stale: Dictionary = StoryImporter.ensure(target, "en", scene)
+	_check(stale.ok and blocked.call(stale.manifest) > blocked.call(fresh.manifest),
+		"without the movie the cached graph has a blocked node")
+	var done: Dictionary = await _run(job, original, target, true)
+	_check(done.ok and FileAccess.file_exists(movie), "repair restores the movie (%s)" % done.get("code", ""))
+	var again: Dictionary = StoryImporter.ensure(target, "en", scene)
+	_check(again.ok and blocked.call(again.manifest) == blocked.call(fresh.manifest),
+		"repair rebuilt the graph from the restored movie")
+	var ids := func(manifest: Dictionary) -> Array:
+		return manifest.nodes.map(func(node: Dictionary) -> String: return str(node.get("id", "")))
+	_check(again.ok and again.manifest.entry == fresh.manifest.entry and ids.call(again.manifest) == ids.call(fresh.manifest),
+		"the rebuilt graph keeps its entry and every line and choice ID")
+
+
 static func _write_fixture(path: String, content: String) -> void:
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	file.store_string(content)
@@ -207,6 +390,7 @@ func _full(original: String) -> void:
 	done = await _run(job, original, target, true)
 	_check(done.ok and FileAccess.get_file_as_bytes(logo) == original_logo,
 		"repair restores a corrupt title image despite a matching pack receipt")
+	await _check_graph_dependencies(job, original, target)
 	_remove_tree(target)
 	await _close_while_installing(original, target)
 

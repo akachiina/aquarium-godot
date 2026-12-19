@@ -99,6 +99,7 @@ func _ready() -> void:
 
 
 func _setup(message: String = "", blocker := "", repair_title := false) -> void:
+	_stop_story_data() # a repair may replace the files the conversion reads
 	var screen := InstallScreen.instantiate()
 	screen.setup(GAME_ROOT, message, str(_settings.value("ui_language")), blocker, repair_title)
 	screen.installed.connect(_boot)
@@ -155,6 +156,16 @@ func _prepare_story_data() -> void:
 		if not _stop_story_task:
 			preload("res://presentation/nmv_reader.gd").prepare_delta_movies(GAME_ROOT.path_join("movie"),
 				func() -> bool: return _stop_story_task), false)
+
+
+## Asks the conversion to end after its current file, then waits, instead of waiting for every script.
+func _stop_story_data() -> void:
+	if _story_task < 0:
+		return
+	_stop_story_task = true
+	WorkerThreadPool.wait_for_task_completion(_story_task)
+	_story_task = -1
+	_stop_story_task = false
 
 
 ## NOW LOADING, or plain black when CONFIG's "Loading Indicator" is on Hide (button.dat rows 158 and 159).
@@ -1089,10 +1100,7 @@ func _exit_tree() -> void:
 	if not _shutting_down:
 		_autosave_on_exit()
 	_progress.flush()
-	if _story_task >= 0:
-		_stop_story_task = true # not to freeze the closing window until every script is done
-		WorkerThreadPool.wait_for_task_completion(_story_task)
-		_story_task = -1
+	_stop_story_data()
 	_preparation.shutdown()
 	StoryVisuals.release()
 	Assets.release()

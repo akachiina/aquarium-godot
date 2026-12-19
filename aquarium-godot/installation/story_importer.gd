@@ -61,6 +61,31 @@ static func ensure(root: String, language: String, scene := SCENE) -> Dictionary
 	return {"ok": true, "manifest": data.manifest, "built": true}
 
 
+## Retires every converted graph and the pass stamp. A graph also depends on movie headers, tables, voices
+## and sounds from other packs, which its script hash does not cover, so the installer calls this before it
+## extracts any pack again. The folder is renamed first: an interruption cannot leave old graphs that look
+## current, and the next pass rebuilds them all from the new files. Never called at startup.
+static func discard_prepared(directory := DIRECTORY) -> bool:
+	var retired := directory + ".retired"
+	if not _remove_folder(retired):
+		return false
+	if DirAccess.dir_exists_absolute(directory) and DirAccess.rename_absolute(directory, retired) != OK:
+		return false
+	return _remove_folder(retired)
+
+
+static func _remove_folder(path: String) -> bool:
+	if not DirAccess.dir_exists_absolute(path):
+		return true
+	for file: String in DirAccess.get_files_at(path):
+		if DirAccess.remove_absolute(path.path_join(file)) != OK:
+			return false
+	for folder: String in DirAccess.get_directories_at(path):
+		if not _remove_folder(path.path_join(folder)):
+			return false
+	return DirAccess.remove_absolute(path) == OK
+
+
 ## The story scripts of an installation, without the developer's command demonstrations.
 static func scenes(root: String) -> Array:
 	var names: Array = []
