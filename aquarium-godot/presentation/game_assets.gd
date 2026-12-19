@@ -17,6 +17,17 @@ const PATHS := {
 	"config.background": "system/configbase.png",
 }
 
+# These PC atlases share regular and additive draws, so keep their texture
+# format and extend colors only into transparent texels.
+const EDGE_SHEETS := {
+	"charsoundbutton": true, "checkbutton": true, "checkwindowbutton": true,
+	"configmenubutton": true, "configtabbarbutton": true,
+	"controlbarbutton (2)": true, "extramodebarbutton": true, "keyboardbutton": true,
+	"messagewindow": true, "mousecursorbutton": true, "quickconfig": true,
+	"savebarbuttonmenu": true, "savelockicon": true, "savetabbarbutton": true,
+	"soundbarbutton": true, "systembarbutton": true, "voicebutton": true,
+}
+
 # The interface's own pictures are a fixed set: kept once read, and shared by whoever draws them.
 static var _ui := {} # path -> ImageTexture
 static var _decoding := {} # path -> {task, result}
@@ -42,7 +53,7 @@ static func ui_image(filename: String) -> ImageTexture:
 	var key := _key(filename)
 	if _ui.has(key):
 		return _ui[key]
-	var image: Image = _take(key) if _decoding.has(key) else ImageSource.image(filename)
+	var image: Image = _take(key) if _decoding.has(key) else decode_interface(filename)
 	keep(filename, image)
 	return _ui.get(key)
 
@@ -67,8 +78,31 @@ static func prefetch(filenames: Array) -> void:
 		if _ui.has(key) or _decoding.has(key) or not ImageSource.has(filename):
 			continue
 		var result := {}
-		var task := WorkerThreadPool.add_task(func() -> void: result.image = ImageSource.image(filename))
+		var task := WorkerThreadPool.add_task(func() -> void: result.image = decode_interface(filename))
 		_decoding[key] = {"task": task, "result": result}
+
+
+## Decode and extend edge colors before upload, including when prepared on a worker.
+static func decode_interface(filename: String) -> Image:
+	var image := ImageSource.image(filename)
+	if image == null or image.get_format() != Image.FORMAT_RGBA8:
+		return image
+	var path := _key(filename)
+	if path.get_base_dir().get_file() not in ["system", "system-en"]:
+		return image
+	var sheet := path.get_file()
+	# Only CONFIG's page layer draws these sheets, with its premultiplied material.
+	if sheet.begins_with("configmenu0") and sheet.length() == 12 and sheet.right(1) in "123456789":
+		image.premultiply_alpha()
+		return image
+	if not EDGE_SHEETS.has(sheet):
+		return image
+	# Linear sampling reads RGB from clear texels too. Restore every covered
+	# texel after extending colors so the authored antialiasing stays intact.
+	var original: Image = image.duplicate()
+	image.fix_alpha_edges()
+	image.blit_rect_mask(original, original, Rect2i(Vector2i.ZERO, image.get_size()), Vector2i.ZERO)
+	return image
 
 
 ## Waits for the decoding under way and drops every picture not named in `kept`.
@@ -95,7 +129,7 @@ static func _take(filename: String) -> Image:
 
 ## `filename` is a logical name, as for ui_image and prefetch (see image_source.gd).
 static func load_image(filename: String) -> ImageTexture:
-	var image := ImageSource.image(filename)
+	var image := decode_interface(filename)
 	if image == null or image.is_empty():
 		return null
 	built += 1

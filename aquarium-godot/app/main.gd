@@ -195,7 +195,7 @@ func _prepare_interface(language: String) -> void:
 	for picture: String in names:
 		if not Assets.holds(picture) and ImageSource.has(picture):
 			_preparation.add(Preparation.Tier.ESSENTIAL, "picture:" + picture,
-				ImageSource.image.bind(picture), func(image: Image) -> void: Assets.keep(picture, image))
+				Assets.decode_interface.bind(picture), func(image: Image) -> void: Assets.keep(picture, image))
 
 
 ## Builds CONFIG and SAVE/LOAD and draws each once behind the loading cover, so that opening them

@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=9 format=3]
 
 [ext_resource type="Script" path="res://config/config_screen.gd" id="1"]
 [ext_resource type="Script" path="res://config/text_preview.gd" id="2"]
@@ -6,6 +6,11 @@
 [ext_resource type="Script" path="res://config/config_confirmation.gd" id="4"]
 [ext_resource type="Script" path="res://presentation/atlas_button.gd" id="5"]
 [ext_resource type="Script" path="res://presentation/pc_help.gd" id="6"]
+
+[ext_resource type="Shader" path="res://config/config_page.gdshader" id="7"]
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_page"]
+shader = ExtResource("7")
 
 [node name="ConfigScreen" type="Control"]
 anchors_preset = 15
@@ -34,6 +39,7 @@ script = ExtResource("3")
 
 [node name="Page" type="TextureRect" parent="."]
 unique_name_in_owner = true
+material = SubResource("ShaderMaterial_page")
 offset_top = 94.0
 offset_right = 1920.0
 offset_bottom = 1018.0
