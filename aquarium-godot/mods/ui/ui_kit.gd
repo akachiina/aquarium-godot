@@ -86,6 +86,72 @@ static func make_theme(font: Font = null) -> Theme:
 	result.set_color("font_selected_color", "ItemList", ROSE)
 	return result
 
+static func style_selector(field: OptionButton) -> void:
+	var neutral := plate(Color.WHITE, 21, LABEL_PINK, 2)
+	neutral.content_margin_left = 18
+	neutral.content_margin_right = 18
+	neutral.content_margin_top = 4
+	neutral.content_margin_bottom = 4
+	for state in ["normal", "disabled"]:
+		field.add_theme_stylebox_override(state, neutral)
+	var highlight := neutral.duplicate() as StyleBoxFlat
+	highlight.bg_color = BLUSH
+	for state in ["hover", "pressed", "hover_pressed"]:
+		field.add_theme_stylebox_override(state, highlight)
+	for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		field.add_theme_color_override(state, INK)
+	field.add_theme_font_size_override("font_size", 23)
+	var arrow := Image.new()
+	arrow.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"><path d="M1 1h14L8 9Z" fill="#F587AA"/></svg>')
+	field.add_theme_icon_override("arrow", ImageTexture.create_from_image(arrow))
+	field.add_theme_constant_override("arrow_margin", 16)
+	var popup := field.get_popup()
+	var plate_box := plate(Color.WHITE, 12, LABEL_PINK, 2)
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		plate_box.set_content_margin(side, 8)
+	popup.add_theme_stylebox_override("panel", plate_box)
+	popup.add_theme_stylebox_override("hover", plate(SKY, 8))
+	popup.add_theme_color_override("font_color", INK)
+	popup.add_theme_color_override("font_hover_color", INK)
+	popup.add_theme_color_override("font_disabled_color", Color("#756d72"))
+	popup.add_theme_font_size_override("font_size", 23)
+	popup.add_theme_constant_override("v_separation", 14)
+	# Use the prototype's dark ink and pink mark instead of Godot's pale
+	# radio icons (which disappear on a light popup).
+	for icon in ["radio_checked", "radio_unchecked"]:
+		var glyph := Image.new()
+		var fill := "#B14370" if icon == "radio_checked" else "none"
+		glyph.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="5" fill="%s" stroke="#B14370" stroke-width="2"/></svg>' % fill)
+		popup.add_theme_icon_override(icon, ImageTexture.create_from_image(glyph))
+
+
+static func notice(title: String, caption: String, font: Font = null) -> AcceptDialog:
+	var dialog := AcceptDialog.new()
+	dialog.title = title
+	dialog.dialog_text = caption
+	dialog.dialog_autowrap = true
+	dialog.borderless = true
+	dialog.transparent_bg = true
+	dialog.exclusive = true
+	dialog.theme = make_theme(font)
+	dialog.min_size = Vector2i(760, 218)
+	dialog.max_size = Vector2i(760, 0)
+	var frame := plate(Color.WHITE, 16, LABEL_PINK, 4)
+	frame.content_margin_left = 36
+	frame.content_margin_right = 36
+	frame.content_margin_top = 34
+	frame.content_margin_bottom = 26
+	dialog.add_theme_stylebox_override("panel", frame)
+	dialog.add_theme_constant_override("buttons_min_width", 152)
+	dialog.add_theme_constant_override("buttons_min_height", 48)
+	var label := dialog.get_label()
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 26)
+	label.add_theme_color_override("font_color", INK)
+	return dialog
+
+
 static func confirmation(title: String, caption: String, font: Font = null) -> ConfirmationDialog:
 	var dialog := ConfirmationDialog.new()
 	dialog.title = title

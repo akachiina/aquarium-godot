@@ -22,6 +22,8 @@ const Kit := preload("res://mods/ui/ui_kit.gd")
 const PlateControl := preload("res://mods/ui/ui_plate_control.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 const InstallerArt := preload("res://installation/ui/installer_art.gd")
+const CONFIG_TITLED_AREA := Rect2(28, 19, 194, 66)
+const CONFIG_TILE_OFFSET := Vector2(220, 0)
 const Backdrop := preload("res://installation/ui/wave_backdrop.gd")
 
 var _rows: Array = []
@@ -50,7 +52,8 @@ var _import: Button
 var _mod_subpage := ""
 var _list_filter := 0
 var _mods_page: VBoxContainer
-var _mods_notice: HBoxContainer
+var _mods_notice: PanelContainer
+var _mods_notice_row: HBoxContainer
 var _mods_filters: HBoxContainer
 var _empty_page: Control
 var _active_tab := 0
@@ -69,6 +72,7 @@ var _operations: Array = []
 var _story_rows: VBoxContainer
 var _campaign_list: VBoxContainer
 var _diagnostic_rows: VBoxContainer
+var _diagnostic_actions: HBoxContainer
 
 func configure(rows: Array, mods_button_visible: bool, menu_font: Font = null, safe_mode := false) -> void:
 	_rows = rows.duplicate(true)
@@ -299,18 +303,7 @@ func _refresh_locales() -> void:
 		var field := OptionButton.new()
 		field.custom_minimum_size = Vector2(420, 42)
 		field.clip_text = true
-		var neutral := Kit.plate(Color.WHITE, 21, Kit.PINK, 2)
-		neutral.content_margin_left = 18
-		neutral.content_margin_right = 18
-		neutral.content_margin_top = 4
-		neutral.content_margin_bottom = 4
-		for state in ["normal", "pressed", "disabled"]:
-			field.add_theme_stylebox_override(state, neutral)
-		var highlight := neutral.duplicate() as StyleBoxFlat
-		highlight.bg_color = Kit.BLUSH
-		field.add_theme_stylebox_override("hover", highlight)
-		field.add_theme_color_override("font_color", Kit.INK)
-		field.add_theme_font_size_override("font_size", 23)
+		Kit.style_selector(field)
 		field.add_item(_localized("source_language", tr("As written by the author")))
 		field.set_item_metadata(0, "")
 		for entry in entries:
@@ -361,13 +354,29 @@ func _text(parent: Control, caption: String, size := 26) -> Label:
 func _ready() -> void:
 	theme = Kit.make_theme(_font)
 	var installed := Assets.ui_image(Assets.PATHS["config.background"])
-	if installed != null:
+	if installed != null and installed.get_size() == Vector2(1920, 1080):
 		var bg := TextureRect.new()
 		bg.texture = installed
 		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(bg)
 		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		# CONFIG is baked into the installed sheet. Sample a clean repeat of the
+		# same pink/dot pattern before drawing the live MOD MENU title.
+		var clean := AtlasTexture.new()
+		clean.atlas = installed
+		clean.region = Rect2(CONFIG_TITLED_AREA.position + CONFIG_TILE_OFFSET, CONFIG_TITLED_AREA.size)
+		clean.filter_clip = true
+		var title_backdrop := TextureRect.new()
+		title_backdrop.name = "TitleBackdrop"
+		title_backdrop.texture = clean
+		title_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		title_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bg.add_child(title_backdrop)
+		title_backdrop.anchor_left = CONFIG_TITLED_AREA.position.x / 1920.0
+		title_backdrop.anchor_right = CONFIG_TITLED_AREA.end.x / 1920.0
+		title_backdrop.anchor_top = CONFIG_TITLED_AREA.position.y / 1080.0
+		title_backdrop.anchor_bottom = CONFIG_TITLED_AREA.end.y / 1080.0
 	else:
 		var bg := Backdrop.new()
 		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -410,9 +419,13 @@ func _ready() -> void:
 	_mods_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_mods_page.add_theme_constant_override("separation", 24)
 	mods_inset.add_child(_mods_page)
-	_mods_notice = HBoxContainer.new()
-	_mods_notice.add_theme_constant_override("separation", 24)
+	_mods_notice = PanelContainer.new()
+	_mods_notice.custom_minimum_size.y = 64
+	_mods_notice.add_theme_stylebox_override("panel", Kit.plate(Kit.BLUSH, 32))
 	_mods_page.add_child(_mods_notice)
+	_mods_notice_row = HBoxContainer.new()
+	_mods_notice_row.add_theme_constant_override("separation", 16)
+	_mods_notice.add_child(_mods_notice_row)
 	var columns := HBoxContainer.new()
 	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_mods_page.add_child(columns)
@@ -474,15 +487,22 @@ func _ready() -> void:
 	_details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_details.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	details_scroll.add_child(_details)
+	var diagnostics_page := VBoxContainer.new()
+	diagnostics_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	diagnostics_page.add_theme_constant_override("separation", 18)
+	pages.add_child(diagnostics_page)
+	_pages.append(diagnostics_page)
 	var diagnostics := ScrollContainer.new()
 	diagnostics.follow_focus = true
+	diagnostics.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	diagnostics.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	pages.add_child(diagnostics)
-	_pages.append(diagnostics)
+	diagnostics_page.add_child(diagnostics)
 	_diagnostic_rows = VBoxContainer.new()
 	_diagnostic_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_diagnostic_rows.add_theme_constant_override("separation", 18)
 	diagnostics.add_child(_diagnostic_rows)
+	_diagnostic_actions = HBoxContainer.new()
+	diagnostics_page.add_child(_diagnostic_actions)
 
 	var settings_page := HBoxContainer.new()
 	settings_page.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -769,16 +789,26 @@ func _needs_attention(row: Dictionary) -> bool:
 
 
 func _refresh_list_controls() -> void:
-	_clear(_mods_notice)
+	_clear(_mods_notice_row)
 	_clear(_mods_filters)
+	var message := ""
 	if _safe_mode:
-		_text(_mods_notice, _localized("safe_mode_banner", tr("Safe mode: mods will not load on the next start. Your mods and settings are kept.")), 23)
-		_mods_notice.add_child(_menu_action(_localized("load_mods_again", tr("Load mods again")), _request_safe_mode.bind(false), true))
+		message = _localized("safe_mode_banner", tr("Safe mode: mods will not load on the next start. Your mods and settings are kept."))
 	else:
 		var changes := _rows.filter(func(row: Dictionary) -> bool: return row.get("enabled", false) != row.get("loaded", false) and not _needs_attention(row)).size()
 		if changes > 0:
-			_text(_mods_notice, _localized("pending_restart_banner", tr("%d changes are waiting for a restart.")).replace("%d", str(changes)), 23)
-	_mods_notice.visible = _mods_notice.get_child_count() > 0
+			message = _localized("pending_restart_banner", tr("%d changes are waiting for a restart.")).replace("%d", str(changes))
+	_mods_notice.visible = not message.is_empty()
+	if _mods_notice.visible:
+		var label := _text(_mods_notice_row, message, 23)
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD
+		if _safe_mode:
+			var restore := _menu_action(_localized("load_mods_again", tr("Load mods again")), _request_safe_mode.bind(false), true)
+			restore.custom_minimum_size.y = 44
+			restore.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			_mods_notice_row.add_child(restore)
 	_mods_filters.visible = _rows.size() > 8
 	if not _mods_filters.visible:
 		_list_filter = 0
@@ -853,6 +883,7 @@ func _open_startup_report() -> void:
 func _open_technical(row: Dictionary) -> void:
 	_mod_subpage = "technical"
 	_clear(_diagnostic_rows)
+	_clear(_diagnostic_actions)
 	var title := _localized("technical_info", tr("Technical info"))
 	if not row.is_empty():
 		title += " · " + str(row.get("title", row.id))
@@ -882,10 +913,12 @@ func _open_technical(row: Dictionary) -> void:
 		if issue.is_empty():
 			issue = _localized("package_loaded_normally", tr("Loaded normally.")) if row.get("loaded", false) else _localized("package_not_loaded", tr("Not loaded."))
 		_data_line(_diagnostic_rows, _localized("last_start_heading", tr("Last start")), issue)
-		_diagnostic_rows.add_child(_menu_action(_localized("copy_report", tr("Copy report")), func():
+		_diagnostic_actions.add_child(_bounded_action(_localized("copy_report", tr("Copy report")), func():
 			DisplayServer.clipboard_set("%s · %s\n%s" % [row.id, row.get("version", ""), issue])))
 	_show_page(1)
-	var children := _diagnostic_rows.find_children("*", "Button", true, false)
+	var children := _diagnostic_actions.get_children()
+	if children.is_empty():
+		children = _diagnostic_rows.find_children("*", "Button", true, false)
 	if not children.is_empty():
 		children[0].grab_focus.call_deferred()
 
@@ -893,6 +926,7 @@ func _open_technical(row: Dictionary) -> void:
 func _open_description(row: Dictionary) -> void:
 	_mod_subpage = "description"
 	_clear(_diagnostic_rows)
+	_clear(_diagnostic_actions)
 	_diagnostic_rows.add_child(Kit.section(str(row.get("title", row.id))))
 	_text(_diagnostic_rows, str(row.get("description", "")), 24)
 	_show_page(1)

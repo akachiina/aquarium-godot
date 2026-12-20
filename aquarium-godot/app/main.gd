@@ -512,13 +512,12 @@ func _load_campaign_slot(menu: Control, id: String, slot: int) -> void:
 
 
 func _mod_message(menu: Control, text: String) -> void:
-	var popup := AcceptDialog.new()
-	popup.title = ModUiLocale.text("aquarium.mod_menu.title", tr("MOD MENU"))
-	popup.dialog_text = text
+	var popup := ModKit.notice(ModUiLocale.text("aquarium.mod_menu.title", tr("MOD MENU")), text,
+		menu.get_theme_default_font())
 	menu.add_child(popup)
 	popup.confirmed.connect(popup.queue_free)
 	popup.canceled.connect(popup.queue_free)
-	popup.popup_centered()
+	popup.popup_centered(popup.min_size)
 
 
 func _pick_mod(menu: Control) -> void:
