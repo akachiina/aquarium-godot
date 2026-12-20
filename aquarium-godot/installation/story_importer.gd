@@ -32,7 +32,12 @@ const LEGACY_ALIASES := [
 ]
 
 static func manifest_path(language: String, scene := SCENE) -> String:
-	return DIRECTORY.path_join("%s_%s.json" % [scene, "en" if language == "en" else "jp"])
+	var prefix := ""
+	if OS.get_environment("AQUARIUM_AUDIT_PROVENANCE") == "1":
+		# A decoder-less headless run omits full video cues. Never let it poison
+		# the graph of a later graphical or decoder-enabled audit.
+		prefix = "audit-vlc-" if ClassDB.class_exists("VLCMediaPlayer") else "audit-no-vlc-"
+	return DIRECTORY.path_join("%s%s_%s.json" % [prefix, scene, "en" if language == "en" else "jp"])
 
 
 ## Returns {ok, manifest} from a valid cached manifest, generating it again when needed.
@@ -171,7 +176,8 @@ static func scene_graph(script: Dictionary, scene: String, context: RefCounted =
 	if context == null:
 		context = Context.new()
 	var catalog: Dictionary = context.catalog
-	var graph := Evaluator.run(script, context)
+	var audit := OS.get_environment("AQUARIUM_AUDIT_PROVENANCE") == "1"
+	var graph := Evaluator.run(script, context, audit)
 	if not graph.ok:
 		return graph
 	_join(graph.blocks)
@@ -190,7 +196,7 @@ static func scene_graph(script: Dictionary, scene: String, context: RefCounted =
 				return {"ok": false, "error": "Paths reach block %d with different pictures selected" % block}
 			continue
 		heads[block] = {"plane": str(plane), "first": -1, "forward": -1}
-		var made := _block_nodes(graph.blocks[block], plane, scene, ordinals, catalog, voice_directory)
+		var made := _block_nodes(graph.blocks[block], plane, scene, ordinals, catalog, voice_directory, audit)
 		if not made.ok:
 			return made
 		var first := nodes.size()
@@ -276,7 +282,7 @@ static func _ordinals(script: Dictionary) -> Dictionary:
 
 ## {ok, nodes, exits}: one block's nodes, whose "next" inside the block is filled by the caller.
 static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, ordinals: Dictionary,
-		catalog: Dictionary, voice_directory: String) -> Dictionary:
+		catalog: Dictionary, voice_directory: String, audit := false) -> Dictionary:
 	var calls: Array = block.calls
 	var exit: Dictionary = block.exit
 	var nodes: Array = []
@@ -285,6 +291,9 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 	var options: Array = []
 	var menu := -1
 	for call: Dictionary in calls:
+		var origin := {}
+		if audit:
+			origin = _audit_origin(scene, call)
 		if call.native == Commands.MESSAGE:
 			var indices: Array = call.string_indices
 			if not call.has("at") or indices.size() != 4 or indices[3] < 0 or indices[2] < 0:
@@ -307,13 +316,15 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 				# The second argument is the speaker's stand.dat row, taken as the line starts (FUN_005b5a00).
 				var said: Variant = call.args[1]
 				if said is int and said >= 0 and said < catalog.rows.size():
-					line.cues.append(_expression(0, said, catalog))
+					line.cues.append(_audit_cue(_expression(0, said, catalog), origin))
 					line["portrait"] = catalog.rows[said].get("portrait", "")
 					line["portrait_character"] = catalog.rows[said].character
 				var changes := expressions(text, catalog)
 				if not changes.ok:
 					line.blocked.append("@h")
 				line.after = changes.cues
+				for change: Dictionary in line.after:
+					_audit_cue(change, origin)
 			if scene == SCENE and ordinals[call.at] < LEGACY_ALIASES.size():
 				line["alias"] = LEGACY_ALIASES[ordinals[call.at]]
 			nodes.append(line)
@@ -337,6 +348,8 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 				var extra := expressions(more, catalog)
 				if extra.ok:
 					first.after += extra.cues
+					for change: Dictionary in extra.cues:
+						_audit_cue(change, origin)
 				else:
 					first.blocked.append("@h")
 			continue
@@ -363,7 +376,7 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 		# (FUN_00640aa0, FUN_00640c50, FUN_00640ea0) the flag of the track, before anything is drawn or played.
 		var unlocked := Commands.implicit_unlock(call.native, call.args)
 		if not unlocked.is_empty():
-			work.cues.append(unlocked)
+			work.cues.append(_audit_cue(unlocked, origin))
 		var cue: Variant = _translate(call, plane, catalog)
 		if call.native == Commands.AUTOSAVE: # AutoSave(0): taken when the event's first message is up
 			cue = {"c": "autosave", "pref": int(call.get("pref", 0))}
@@ -377,7 +390,7 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 			if (Commands.GAPS.has(call.native) or call.native == Commands.PLAY_MOVIE) and not name in work.gaps:
 				work.gaps.append(name)
 		else:
-			work.cues.append(cue)
+			work.cues.append(_audit_cue(cue, origin))
 	var terminal := {}
 	var exits: Array = []
 	match str(exit.kind):
@@ -405,6 +418,22 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 
 
 ## START and EXTRA present this menu before entering the localized graph.
+static func _audit_origin(scene: String, call: Dictionary) -> Dictionary:
+	if call.has("audit_function"):
+		return {"scene": scene, "at": call.audit_pc, "native": call.native,
+			"occurrence": "%s#fn%d@%d" % [scene, call.audit_function, call.audit_pc]}
+	if call.has("at"):
+		return {"scene": scene, "at": call.at, "native": call.native,
+			"occurrence": "%s@%d" % [scene, call.at]}
+	return {}
+
+
+static func _audit_cue(cue: Dictionary, origin: Dictionary) -> Dictionary:
+	if not origin.is_empty():
+		cue["audit_origin"] = origin
+	return cue
+
+
 static func is_language_menu(calls: Array) -> bool:
 	var options: Array = []
 	for call: Dictionary in calls:

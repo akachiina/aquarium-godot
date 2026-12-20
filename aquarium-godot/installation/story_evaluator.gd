@@ -37,8 +37,8 @@ class NoAnswers:
 		return ""
 
 
-static func run(script: Dictionary, host: RefCounted = null) -> Dictionary:
-	var graph := {"script": script, "blocks": [], "labels": {}, "label_blocks": {}}
+static func run(script: Dictionary, host: RefCounted = null, audit := false) -> Dictionary:
+	var graph := {"script": script, "blocks": [], "labels": {}, "label_blocks": {}, "audit": audit}
 	for index in script.opcodes.size():
 		if script.opcodes[index].cmd == OP_LABEL:
 			graph.labels[int(script.opcodes[index].arg)] = index + 1
@@ -130,7 +130,7 @@ static func _path(graph: Dictionary, pc: int, frame: Dictionary, host: RefCounte
 			elif target & 0x8000:
 				# Each call from the story has its own budget: a long scene calls many that search
 				# every place, and a function that never returns still runs out.
-				var result := _function(graph.script, target & 0x7FFF, call.args, block.calls, host, [STEP_LIMIT])
+				var result := _function(graph.script, target & 0x7FFF, call.args, block.calls, host, [STEP_LIMIT], graph.audit)
 				if result.has("reason"):
 					pending = {"kind": "gap", "reason": result.reason}
 					break
@@ -180,7 +180,7 @@ static func _choice(graph: Dictionary, block: Dictionary, pc: int, frame: Dictio
 
 
 static func _function(script: Dictionary, id: int, args: Array, calls: Array, host: RefCounted,
-		budget: Array) -> Dictionary:
+		budget: Array, audit := false) -> Dictionary:
 	var body: Dictionary = {}
 	for function: Dictionary in script.functions:
 		if function.id == id:
@@ -203,7 +203,7 @@ static func _function(script: Dictionary, id: int, args: Array, calls: Array, ho
 		if command == OP_CALL:
 			var call := _take_call(frame, argument)
 			if call.native & 0x8000:
-				var result := _function(script, call.native & 0x7FFF, call.args, calls, host, budget)
+				var result := _function(script, call.native & 0x7FFF, call.args, calls, host, budget, audit)
 				if result.has("reason"):
 					return result
 				frame.r[0] = result.value
@@ -211,6 +211,9 @@ static func _function(script: Dictionary, id: int, args: Array, calls: Array, ho
 				return {"reason": "flow command 0x%X inside function %d" % [call.native, id]}
 			else:
 				call["function"] = true
+				if audit:
+					call["audit_function"] = id
+					call["audit_pc"] = pc
 				call.string_indices = call.string_indices.map(func(_index: int) -> int: return -1)
 				frame.r[0] = _record(calls, call, host)
 			pc += 1

@@ -260,6 +260,7 @@ func reload_interface_language(language: String) -> void:
 		_bgm_name.set_language(language)
 
 func _ready() -> void:
+	_stage.audit_presentation = true
 	get_window().focus_exited.connect(_interrupt_input)
 	tree_exiting.connect(func() -> void:
 		if _hold_fast:
@@ -335,7 +336,13 @@ static func extra_opening_crossfade(cues: Array) -> int:
 	for index in cues.size():
 		if cues[index].c in ["read_check", "autosave", "cancel_jump", "progress"]:
 			continue
-		return index + BLACK_PREFIX.size() - 1 if cues.slice(index, index + BLACK_PREFIX.size()) == BLACK_PREFIX else -1
+		var prefix := cues.slice(index, index + BLACK_PREFIX.size())
+		# Provenance is diagnostic metadata, not part of the authored cue.
+		for i in prefix.size():
+			if prefix[i].has("audit_origin"):
+				prefix[i] = prefix[i].duplicate()
+				prefix[i].erase("audit_origin")
+		return index + BLACK_PREFIX.size() - 1 if prefix == BLACK_PREFIX else -1
 	return -1
 
 
@@ -1039,6 +1046,9 @@ func _show_speed_bar() -> void:
 
 ## Plays the way to the runner's new line. Skipping shows the final screen instead.
 func _present(step: Dictionary) -> void:
+	if FidelityTrace.enabled:
+		var beat := str(step.get("line", step.get("choice", {})).get("id", "title"))
+		FidelityTrace.context(_runner.language + "/" + beat)
 	if PerfCapture.current != null:
 		PerfCapture.current.story_step(step.get("line", {}).get("id", ""), step.get("cues", []))
 	if step.kind == "stop":

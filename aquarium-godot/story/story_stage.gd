@@ -14,6 +14,9 @@ signal music_volume_requested(percent: int, seconds: float)
 signal music_fade_play_requested(track: int, from_percent: int, to_percent: int, seconds: float)
 signal restored # ephemeral renderer history must not cross a load or rollback
 
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
+var audit_presentation := false
+
 const PerfCapture := preload("res://diagnostics/performance_capture.gd")
 const ObjectGroups := preload("res://story/object_groups.gd")
 const StandTable := preload("res://story/story_stand_table.gd")
@@ -566,6 +569,8 @@ static func transition_frames(frames: int, speed: int) -> int:
 
 
 func _run(cue: Dictionary, audible: bool) -> void:
+	if audit_presentation and FidelityTrace.enabled:
+		FidelityTrace.cue("presentation_dispatched", cue)
 	if PerfCapture.current != null and not cue.has("plane"):
 		PerfCapture.current.cue_run(cue.c)
 	if cue.has("plane"):
