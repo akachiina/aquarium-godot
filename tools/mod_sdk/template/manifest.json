@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "id": "org.example.starter",
+  "title": "Mod Starter",
+  "description": "An asset-free starter project.",
+  "version": "1.0.0",
+  "api": "0.5",
+  "entry": "entry.gd",
+  "dependencies": []
+}

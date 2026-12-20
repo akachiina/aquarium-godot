@@ -1,0 +1,123 @@
+{
+ "aquarium.config.mod_interface_language": [],
+ "aquarium.config.source_language": [],
+ "aquarium.error.opening_menu": [],
+ "aquarium.error.save_load": [],
+ "aquarium.error.story_load": [],
+ "aquarium.error.title_repair": [],
+ "aquarium.mod_menu.art_restart": [],
+ "aquarium.mod_menu.back": [],
+ "aquarium.mod_menu.campaign_progress": [],
+ "aquarium.mod_menu.change_failed": [],
+ "aquarium.mod_menu.clear_decision": [],
+ "aquarium.mod_menu.composition_heading": [],
+ "aquarium.mod_menu.conflict_same_point": [],
+ "aquarium.mod_menu.continue_base_campaign": [],
+ "aquarium.mod_menu.continue_campaign": [],
+ "aquarium.mod_menu.continue_expanded_campaign": [],
+ "aquarium.mod_menu.diagnostics": [],
+ "aquarium.mod_menu.diagnostics_heading": [],
+ "aquarium.mod_menu.disable": [],
+ "aquarium.mod_menu.disable_operation": [
+  "%s"
+ ],
+ "aquarium.mod_menu.disable_safe_mode": [],
+ "aquarium.mod_menu.disable_to_remove": [],
+ "aquarium.mod_menu.enable": [],
+ "aquarium.mod_menu.enable_operation": [
+  "%s"
+ ],
+ "aquarium.mod_menu.enable_safe_mode": [],
+ "aquarium.mod_menu.expanded_save_slot": [
+  "%s"
+ ],
+ "aquarium.mod_menu.hide_title": [],
+ "aquarium.mod_menu.import": [],
+ "aquarium.mod_menu.import_hint": [],
+ "aquarium.mod_menu.inspect": [],
+ "aquarium.mod_menu.installed": [],
+ "aquarium.mod_menu.installed_heading": [],
+ "aquarium.mod_menu.interface_language": [],
+ "aquarium.mod_menu.keep_original": [],
+ "aquarium.mod_menu.load_campaign_slot": [
+  "%s"
+ ],
+ "aquarium.mod_menu.load_order": [
+  "%d"
+ ],
+ "aquarium.mod_menu.locale_failed": [],
+ "aquarium.mod_menu.next_disabled": [],
+ "aquarium.mod_menu.next_enabled": [],
+ "aquarium.mod_menu.no_composition": [],
+ "aquarium.mod_menu.no_diagnostics": [],
+ "aquarium.mod_menu.no_issue": [],
+ "aquarium.mod_menu.no_packages": [],
+ "aquarium.mod_menu.operation_cycle": [],
+ "aquarium.mod_menu.operation_failed": [],
+ "aquarium.mod_menu.operation_limit": [],
+ "aquarium.mod_menu.operations": [],
+ "aquarium.mod_menu.order_after": [
+  "%s"
+ ],
+ "aquarium.mod_menu.order_before": [
+  "%s"
+ ],
+ "aquarium.mod_menu.order_priority": [
+  "%d"
+ ],
+ "aquarium.mod_menu.order_requires": [
+  "%s"
+ ],
+ "aquarium.mod_menu.original_campaign": [],
+ "aquarium.mod_menu.package_count": [
+  "%d"
+ ],
+ "aquarium.mod_menu.package_details": [],
+ "aquarium.mod_menu.package_placeholder": [],
+ "aquarium.mod_menu.package_settings": [],
+ "aquarium.mod_menu.picker_filter": [],
+ "aquarium.mod_menu.picker_title": [],
+ "aquarium.mod_menu.play_campaign": [
+  "%s"
+ ],
+ "aquarium.mod_menu.play_composition": [],
+ "aquarium.mod_menu.play_composition_extra": [],
+ "aquarium.mod_menu.remove_package": [],
+ "aquarium.mod_menu.resolution_failed": [],
+ "aquarium.mod_menu.resolve_before_play": [],
+ "aquarium.mod_menu.restore_title": [],
+ "aquarium.mod_menu.safe_mode_failed": [],
+ "aquarium.mod_menu.safe_mode_hint": [],
+ "aquarium.mod_menu.session_active": [],
+ "aquarium.mod_menu.session_inactive": [],
+ "aquarium.mod_menu.settings": [],
+ "aquarium.mod_menu.settings_failed": [],
+ "aquarium.mod_menu.show_title": [],
+ "aquarium.mod_menu.slot_unavailable": [],
+ "aquarium.mod_menu.source_language": [],
+ "aquarium.mod_menu.stale_resolution": [],
+ "aquarium.mod_menu.start_base_campaign": [],
+ "aquarium.mod_menu.start_expanded_campaign": [],
+ "aquarium.mod_menu.startup_recovery": [],
+ "aquarium.mod_menu.story_language": [],
+ "aquarium.mod_menu.story_tab": [],
+ "aquarium.mod_menu.title": [],
+ "aquarium.mod_menu.title_screen": [],
+ "aquarium.mod_menu.title_visibility_hint": [],
+ "aquarium.mod_menu.use_compatibility": [
+  "%s"
+ ],
+ "aquarium.mod_menu.visual_applied": [
+  "%s"
+ ],
+ "aquarium.mod_menu.visual_invalid": [
+  "%s"
+ ],
+ "aquarium.mod_menu.visual_shadowed": [
+  "%s"
+ ],
+ "config.sample.game": [],
+ "save.empty": [],
+ "story.no_previous": [],
+ "story.returned_previous_choice": []
+}
