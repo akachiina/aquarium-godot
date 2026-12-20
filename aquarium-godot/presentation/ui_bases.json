@@ -1,0 +1,446 @@
+{
+ "format": 1,
+ "note": "Recipes for blank UI plates. Each plate is cropped from an atlas in the player's installation; only the label pixels change. The repository contains none of the source atlas pixels.",
+ "bases": [
+  {
+   "id": "tab.selected",
+   "source": "system-en/configtabbarbutton",
+   "rect": [
+    10,
+    10,
+    148,
+    68
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3,
+   "alternatives": [
+    {
+     "source": "system/configtabbarbutton",
+     "rect": [
+      10,
+      10,
+      148,
+      68
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tab.idle",
+   "source": "system-en/configtabbarbutton",
+   "rect": [
+    10,
+    88,
+    148,
+    68
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FDE7EE",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3,
+   "alternatives": [
+    {
+     "source": "system/configtabbarbutton",
+     "rect": [
+      10,
+      88,
+      148,
+      68
+     ]
+    }
+   ]
+  },
+  {
+   "id": "restorepill.white",
+   "source": "system-en/configtabbarbutton",
+   "rect": [
+    10,
+    166,
+    194,
+    40
+   ],
+   "ninepatch": {
+    "left": 17,
+    "right": 17,
+    "top": 17,
+    "bottom": 17
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3,
+   "alternatives": [
+    {
+     "source": "system/configtabbarbutton",
+     "rect": [
+      10,
+      166,
+      194,
+      40
+     ]
+    }
+   ]
+  },
+  {
+   "id": "restorepill.pink",
+   "source": "system-en/configtabbarbutton",
+   "rect": [
+    214,
+    166,
+    194,
+    40
+   ],
+   "ninepatch": {
+    "left": 17,
+    "right": 17,
+    "top": 17,
+    "bottom": 17
+   },
+   "plate": "#F587AA",
+   "ink": "#FFFFFF",
+   "inset": 2,
+   "tolerance": 3,
+   "alternatives": [
+    {
+     "source": "system/configtabbarbutton",
+     "rect": [
+      214,
+      166,
+      194,
+      40
+     ]
+    }
+   ]
+  },
+  {
+   "id": "savetab.selected",
+   "source": "system/savetabbarbutton",
+   "rect": [
+    10,
+    10,
+    84,
+    68
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3,
+   "alternatives": [
+    {
+     "source": "system-en/savetabbarbutton",
+     "rect": [
+      10,
+      10,
+      84,
+      68
+     ]
+    }
+   ]
+  },
+  {
+   "id": "savetab.idle",
+   "source": "system/savetabbarbutton",
+   "rect": [
+    10,
+    88,
+    84,
+    68
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FDE7EE",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3,
+   "alternatives": [
+    {
+     "source": "system-en/savetabbarbutton",
+     "rect": [
+      10,
+      88,
+      84,
+      68
+     ]
+    }
+   ]
+  },
+  {
+   "id": "savepill.white",
+   "source": "system/savetabbarbutton",
+   "rect": [
+    10,
+    166,
+    88,
+    40
+   ],
+   "ninepatch": {
+    "left": 17,
+    "right": 17,
+    "top": 17,
+    "bottom": 17
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "savepill.pink",
+   "source": "system/savetabbarbutton",
+   "rect": [
+    304,
+    166,
+    88,
+    40
+   ],
+   "ninepatch": {
+    "left": 17,
+    "right": 17,
+    "top": 17,
+    "bottom": 17
+   },
+   "plate": "#F587AA",
+   "ink": "#FFFFFF",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "sysbtn.white",
+   "source": "system/systembarbutton",
+   "rect": [
+    10,
+    10,
+    120,
+    46
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "extratab.idle",
+   "source": "system/extramodebarbutton",
+   "rect": [
+    6,
+    12,
+    254,
+    68
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FDE7EE",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "extratab.selected",
+   "source": "system/extramodebarbutton",
+   "rect": [
+    6,
+    90,
+    254,
+    68
+   ],
+   "ninepatch": {
+    "left": 21,
+    "right": 21,
+    "top": 21,
+    "bottom": 0
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "confirm.pink",
+   "source": "system/checkwindowbutton",
+   "rect": [
+    24,
+    20,
+    280,
+    81
+   ],
+   "ninepatch": {
+    "left": 36,
+    "right": 36,
+    "top": 36,
+    "bottom": 36
+   },
+   "plate": "#F587AA",
+   "ink": "#FCFAF8",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "confirm.gray",
+   "source": "system/checkwindowbutton",
+   "rect": [
+    24,
+    120,
+    280,
+    81
+   ],
+   "ninepatch": {
+    "left": 36,
+    "right": 36,
+    "top": 36,
+    "bottom": 36
+   },
+   "plate": "#A9A9A9",
+   "ink": "#FCFAF8",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "option.selected",
+   "source": "system-en/configmenubutton",
+   "rect": [
+    9,
+    10,
+    249,
+    36
+   ],
+   "ninepatch": {
+    "left": 16,
+    "right": 15,
+    "top": 17,
+    "bottom": 17
+   },
+   "plate": "#F587AA",
+   "ink": "#FFFFFF",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "option.idle",
+   "source": "system-en/configmenubutton",
+   "rect": [
+    9,
+    332,
+    249,
+    36
+   ],
+   "ninepatch": {
+    "left": 18,
+    "right": 17,
+    "top": 17,
+    "bottom": 17
+   },
+   "plate": "#FFFFFF",
+   "ink": "#C4C4C4",
+   "inset": 2,
+   "tolerance": 3,
+   "flat_rim": 3
+  },
+  {
+   "id": "quickcap.a",
+   "source": "system/controlbarbutton (2)",
+   "rect": [
+    1394,
+    380,
+    128,
+    40
+   ],
+   "ninepatch": {
+    "left": 10,
+    "right": 10,
+    "top": 10,
+    "bottom": 0
+   },
+   "plate": "#FFFFFF",
+   "ink": "#F587AA",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "quickcap.b",
+   "source": "system/controlbarbutton (2)",
+   "rect": [
+    1394,
+    430,
+    128,
+    40
+   ],
+   "ninepatch": {
+    "left": 10,
+    "right": 10,
+    "top": 10,
+    "bottom": 0
+   },
+   "plate": "#F587AA",
+   "ink": "#FFFFFF",
+   "inset": 2,
+   "tolerance": 3
+  },
+  {
+   "id": "dialog.frame",
+   "source": "system-en/checkwindow05",
+   "rect": [
+    0,
+    0,
+    840,
+    380
+   ],
+   "ninepatch": {
+    "left": 114,
+    "right": 114,
+    "top": 84,
+    "bottom": 84
+   },
+   "fill_interior": {
+    "border_rgb": "#F587AA",
+    "border_width": 4,
+    "corner_skip": 13,
+    "fill": "#FFFFFF"
+   },
+   "alternatives": [
+    {
+     "source": "system/checkwindow02",
+     "rect": [
+      0,
+      0,
+      840,
+      380
+     ]
+    }
+   ]
+  }
+ ]
+}

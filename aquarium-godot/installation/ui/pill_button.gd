@@ -65,6 +65,12 @@ var hit_margin := 0.0
 ## Colours of the plain look, for a clone without the original art.
 var plain_fill := Color("AAAAAA")
 var plain_focus := Theme_.PINK
+## Overrides the PortTheme text style: {font, size, color, focus_color (optional)}, drawn at full width.
+## The UI Kit sets it for pills drawn on the game's own plates (ui_bases.gd) with a measured role (ui_type.gd).
+var type_role := {}:
+	set(value):
+		type_role = value
+		_fit()
 
 var feedback := Feedback.new()
 var _glow := Control.new()
@@ -169,9 +175,17 @@ func _text_width() -> float:
 func _width_of(label: String, code: String) -> float:
 	if label.is_empty():
 		return 0.0
-	var look_ := Theme_.style(text_style, code)
+	var look_ := _look(code)
 	var font: Font = look_.font
-	return font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, look_.size).x * Theme_.width_of(text_style, code)
+	return font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, look_.size).x * _factor(code)
+
+
+func _look(code: String) -> Dictionary:
+	return type_role if not type_role.is_empty() else Theme_.style(text_style, code)
+
+
+func _factor(code: String) -> float:
+	return 1.0 if not type_role.is_empty() else Theme_.width_of(text_style, code)
 
 
 func _draw() -> void:
@@ -188,11 +202,11 @@ func _draw() -> void:
 			_draw_art(self, focus_art, box, Color(1, 1, 1, strength))
 	if text.is_empty():
 		return
-	var look_ := Theme_.style(text_style, language)
+	var look_ := _look(language)
 	var ink: Color = look_.color
 	if look == Look.STEADY and look_.has("focus_color"):
 		ink = ink.lerp(look_.focus_color, strength)
-	var factor := Theme_.width_of(text_style, language)
+	var factor := _factor(language)
 	var font: Font = look_.font
 	var font_size: int = look_.size
 	var extent := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)

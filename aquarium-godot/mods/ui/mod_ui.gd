@@ -2,6 +2,11 @@ extends RefCounted
 ## Experimental factory API for native-style controls. The caller owns the
 ## returned nodes and chooses where they are displayed.
 const Kit := preload("res://mods/ui/ui_kit.gd")
+const PlateControl := preload("res://mods/ui/ui_plate_control.gd")
+const ListRow := preload("res://mods/ui/mod_list_row.gd")
+const Art := preload("res://installation/ui/installer_art.gd")
+const Panels := preload("res://story/story_panels.gd")
+const Source := preload("res://presentation/image_source.gd")
 
 var _font: Font
 var _sound: Callable
@@ -32,6 +37,16 @@ func make_slider() -> HSlider:
 	var slider := HSlider.new()
 	slider.theme = make_theme()
 	slider.custom_minimum_size.y = 36
+	for layer: String in Source.layers:
+		if not FileAccess.file_exists(layer.path_join("system/slider.spm")):
+			continue
+		var atlas := Panels.load_atlas(layer, "slider", "jp")
+		if atlas != null:
+			var thumb := atlas.region_texture(atlas.first_page(0))
+			if thumb != null:
+				for state in ["grabber", "grabber_highlight", "grabber_disabled"]:
+					slider.add_theme_icon_override(state, thumb)
+		break
 	return slider
 
 func make_list() -> ItemList:
@@ -67,11 +82,79 @@ func make_button(caption: String, action := Callable(), locale := "en") -> BaseB
 	button.language = _language(locale)
 	return button
 
-func make_tab(caption: String, action := Callable(), selected := false) -> Button:
+## CONFIG by default; "save" and "extra" select the other stock tab families.
+func make_tab(caption: String, action := Callable(), selected := false, family := "config") -> Button:
+	if family == "save" or family == "extra":
+		return _plate_control(family, caption, action, selected)
 	return Kit.tab(caption, action, _sound, selected)
 
+
+func make_quick_action(caption: String, action := Callable(), selected := false) -> Button:
+	return _plate_control("quick", caption, action, selected)
+
+
+func make_save_action(caption: String, action := Callable(), selected := false) -> Button:
+	return _plate_control("save_action", caption, action, selected)
+
+
+func make_option(caption: String, action := Callable(), selected := false) -> Button:
+	return _plate_control("option", caption, action, selected)
+
+
+func make_list_row(caption: String, action := Callable(), selected := false) -> Button:
+	var sound := _sound
+	var button := ListRow.new()
+	button.theme = make_theme()
+	set_caption(button, caption)
+	button.use_installed_plates()
+	button.set_selected(selected)
+	button.pressed.connect(func():
+		if sound.is_valid(): sound.call("select")
+		if action.is_valid(): action.call())
+	button.mouse_entered.connect(func():
+		if sound.is_valid() and not button.disabled: sound.call("cursor"))
+	button.focus_entered.connect(func():
+		if sound.is_valid() and not button.disabled and not button.is_hovered(): sound.call("cursor"))
+	return button
+
+
+func make_checkbox(caption: String, checked := false) -> CheckBox:
+	var sound := _sound
+	var control := CheckBox.new()
+	control.theme = make_theme()
+	control.custom_minimum_size.y = 48
+	control.button_pressed = checked
+	set_caption(control, caption)
+	var yes := Art.cell("checkbox", 1, 2, false)
+	var no := Art.cell("checkbox", 0, 2, false)
+	if yes != null and no != null:
+		control.add_theme_icon_override("checked", yes)
+		control.add_theme_icon_override("unchecked", no)
+	control.toggled.connect(func(_checked: bool):
+		if sound.is_valid(): sound.call("select"))
+	return control
+
+
+func make_selector() -> OptionButton:
+	var sound := _sound
+	var control := OptionButton.new()
+	control.theme = make_theme()
+	control.custom_minimum_size.y = 48
+	control.item_selected.connect(func(_index: int):
+		if sound.is_valid(): sound.call("select"))
+	return control
+
+
+func _plate_control(family: String, caption: String, action: Callable, selected: bool) -> Button:
+	var control := PlateControl.new()
+	control.setup(family, caption, action, _sound, selected)
+	return control
+
 func set_tab_selected(tab: Button, selected: bool) -> void:
-	Kit.set_tab_selected(tab, selected)
+	if tab is PlateControl or tab is ListRow:
+		tab.set_selected(selected)
+	else:
+		Kit.set_tab_selected(tab, selected)
 
 func set_caption(control: Control, caption: String, locale := "en") -> bool:
 	if control is Kit.ConfigText or control is Kit.Pill:
@@ -82,6 +165,12 @@ func set_caption(control: Control, caption: String, locale := "en") -> bool:
 	if control is Kit.Section:
 		control.set_texts(caption, caption, _language(locale))
 		control.accessibility_name = caption
+		return true
+	if control is PlateControl:
+		control.set_caption(caption)
+		return true
+	if control is Button and control.has_meta(&"footer_tab"):
+		Kit.set_tab_caption(control, caption)
 		return true
 	if control is Button or control is Label:
 		control.text = caption

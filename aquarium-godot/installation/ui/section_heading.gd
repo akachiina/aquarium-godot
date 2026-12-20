@@ -51,3 +51,10 @@ func set_texts(english: String, japanese: String, language: String) -> void:
 	var in_english := lead + _title.measure(english, "en").x
 	var in_japanese := lead + _title.measure(japanese, "jp").x + 14.0 + _caption.measure(english, "jp").x
 	_row.custom_minimum_size.x = ceilf(maxf(in_english, in_japanese))
+
+
+
+## Draws the title in other looks per language (see ConfigText.look_override). Call before set_texts, which
+## measures the row with them.
+func set_title_looks(looks: Dictionary) -> void:
+	_title.look_override = looks

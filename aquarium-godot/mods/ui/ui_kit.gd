@@ -6,12 +6,36 @@ const Widgets := preload("res://installation/ui/widgets.gd")
 const Pill := preload("res://installation/ui/pill_button.gd")
 const ConfigText := preload("res://installation/ui/config_text.gd")
 const Section := preload("res://installation/ui/section_heading.gd")
+const UiBases := preload("res://presentation/ui_bases.gd")
+const UiType := preload("res://presentation/ui_type.gd")
+const PlateGlow := preload("res://presentation/plate_glow.gd")
+const ConfirmPlate := preload("res://mods/ui/confirmation_plate.gd")
 
 const PINK := Color("#f283aa")
 const ROSE := Color("#b14370")
 const BLUSH := Color("#fbe4ec")
 const SKY := Color("#b3e2f6")
 const INK := Color("#423940")
+const LABEL_PINK := Color("#F587AA") # ink of the original tab labels
+const CONFIRM_INK := Color("#FCFAF8") # ink of the original YES / NO
+const CONFIRM_SIZE := Vector2(280, 81)
+const DIALOG_SIZE := Vector2i(840, 380)
+
+## Pills on the game's own plates: footer = CONFIG's "Restore default settings" (white, pink with focus, the
+## option role); otherwise the confirmation window's YES at the installer's 0.62 (grey, pink with focus).
+const PLATE_PILLS := {
+	true: {"normal": "restorepill.white", "focus": "restorepill.pink", "scale": 1.0, "cap": 17.0,
+		"role": "option", "ink": Color("#F587AA"), "focus_ink": Color.WHITE},
+	false: {"normal": "confirm.gray", "focus": "confirm.pink", "scale": 0.62, "cap": 36.0,
+		"role": "display", "ink": Color("#FCFAF8"), "focus_ink": Color("#FCFAF8")},
+}
+## Tabs on original plates (see ui_bases.gd and ui_type.gd): plate per state, size, baseline, role, side padding.
+const PLATE_TABS := {
+	false: {"selected": "tab.selected", "normal": "tab.idle", "size": Vector2(148, 68), "baseline": 44.0,
+		"role": "tab", "pad": 8.0},
+	true: {"selected": "sysbtn.white", "normal": "sysbtn.white", "size": Vector2(120, 46), "baseline": 32.0,
+		"role": "system", "pad": 6.0},
+}
 
 static func plate(fill: Color, radius: int, outline := Color.TRANSPARENT, width := 0) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
@@ -70,7 +94,115 @@ static func confirmation(title: String, caption: String, font: Font = null) -> C
 	dialog.visibility_changed.connect(func():
 		if dialog.visible:
 			dialog.get_cancel_button().grab_focus.call_deferred())
+	if plates(["dialog.frame", "confirm.pink", "confirm.gray"]):
+		_plate_dialog(dialog)
 	return dialog
+
+## True when every listed base can be made from the installed game (ui_bases.gd). The kit then draws the
+## original look: the game's own plates with live text in the measured roles (ui_type.gd). Without the game,
+## or when a recipe refuses an atlas, each component keeps its procedural look.
+static func plates(ids: Array) -> bool:
+	for id: String in ids:
+		if not UiBases.available(id) or UiBases.texture(id) == null:
+			return false
+	return true
+
+## The installed game's look for the confirmation window (checkwindow05 + checkwindowbutton): the frame with
+## its text removed, the question in the heading role, YES / NO on the grey plate that turns pink with focus.
+## The window draws no title bar, as in the original; `title` stays the window's accessible title.
+static func _plate_dialog(dialog: ConfirmationDialog) -> void:
+	dialog.borderless = true
+	dialog.exclusive = true
+	dialog.transparent_bg = true
+	dialog.min_size = DIALOG_SIZE
+	dialog.max_size = Vector2i(DIALOG_SIZE.x, 0)
+	dialog.dialog_autowrap = true
+	# frame: opaque box from (80, 52) to (759, 327) inside 840 x 380; the question's baseline sits at 124
+	dialog.add_theme_stylebox_override("panel", UiBases.stylebox("dialog.frame", Rect2(120, 69, 120, 105)))
+	dialog.add_theme_constant_override("buttons_separation", 24)
+	# AcceptDialog sets these on every resize; overriding a child minimum alone does not stick.
+	dialog.add_theme_constant_override("buttons_min_width", int(CONFIRM_SIZE.x))
+	dialog.add_theme_constant_override("buttons_min_height", int(CONFIRM_SIZE.y))
+	var label := dialog.get_label()
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.add_theme_font_override("font", UiType.font("heading"))
+	label.add_theme_font_size_override("font_size", UiType.size("heading"))
+	label.add_theme_color_override("font_color", LABEL_PINK)
+	var yes := dialog.get_ok_button()
+	var no := dialog.get_cancel_button()
+	# The original places YES on the left. Keep the native buttons/signals,
+	# but don't inherit Godot's platform-dependent OK/Cancel order.
+	var row := yes.get_parent() as Container
+	row.layout_direction = Control.LAYOUT_DIRECTION_LTR
+	if yes.get_index() > no.get_index():
+		var right := yes.get_index()
+		row.move_child(yes, no.get_index())
+		row.move_child(no, right)
+	for button: Button in [yes, no]:
+		_plate_confirm_button(button)
+		var other := no if button == yes else yes
+		var across := button.get_path_to(other)
+		button.focus_next = across
+		button.focus_previous = across
+		button.focus_neighbor_left = across
+		button.focus_neighbor_right = across
+		button.focus_neighbor_top = ^"."
+		button.focus_neighbor_bottom = ^"."
+	dialog.add_child(DialogCancel.new())
+	dialog.about_to_popup.connect(_fit_question.bind(dialog))
+
+
+class DialogCancel extends Node:
+	const Events := preload("res://presentation/input_events.gd")
+
+	func _input(event: InputEvent) -> void:
+		var dialog := get_parent() as ConfirmationDialog
+		if dialog.visible and Events.is_cancel(event):
+			dialog.set_input_as_handled()
+			dialog.get_cancel_button().pressed.emit()
+
+## The original asks short questions at the heading size; longer messages (warnings) step down so that they keep
+## to four lines in the frame's text room.
+static func _fit_question(dialog: ConfirmationDialog) -> void:
+	var label := dialog.get_label()
+	var room := float(DIALOG_SIZE.x - 240)
+	var font := UiType.font("heading")
+	var font_size := UiType.size("heading")
+	while font_size > 26:
+		var lines := ceilf(font.get_string_size(dialog.dialog_text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x / room)
+		if lines <= (2.0 if font_size == UiType.size("heading") else 3.5):
+			break
+		font_size -= 2
+	label.add_theme_font_size_override("font_size", font_size)
+	for button: Button in [dialog.get_ok_button(), dialog.get_cancel_button()]:
+		_fit_confirm_caption(button)
+
+static func _plate_confirm_button(control: Button) -> void:
+	control.set_meta(&"plate_confirm", true)
+	control.custom_minimum_size = CONFIRM_SIZE
+	var idle := UiBases.stylebox("confirm.gray", Rect2(36, 0, 36, 0))
+	var lit := UiBases.stylebox("confirm.pink", Rect2(36, 0, 36, 0))
+	# Keep Godot's button text/focus handling. A child draws the plates
+	# behind its text so the losing button can fade out smoothly too.
+	var spacing := idle.duplicate() as StyleBoxTexture
+	spacing.modulate_color.a = 0.0
+	for state in ["normal", "hover", "disabled", "pressed", "hover_pressed", "focus"]:
+		control.add_theme_stylebox_override(state, spacing)
+	var appearance := ConfirmPlate.new()
+	appearance.idle = idle
+	appearance.lit = lit
+	control.add_child(appearance)
+	for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		control.add_theme_color_override(state, CONFIRM_INK)
+	control.add_theme_color_override("font_disabled_color", Color(CONFIRM_INK, 0.6))
+	_fit_confirm_caption(control)
+	control.mouse_entered.connect(func():
+		if not control.disabled and control.focus_mode != Control.FOCUS_NONE:
+			control.grab_focus())
+
+## Refits YES / NO captions after a change of text (the dialog's ok_button_text / cancel_button_text).
+static func _fit_confirm_caption(control: Button) -> void:
+	UiType.apply(control, "display", CONFIRM_SIZE.x - 2.0 * 36.0)
 
 
 static func heading(caption: String, size := 38) -> Label:
@@ -78,6 +210,8 @@ static func heading(caption: String, size := 38) -> Label:
 	label.text = caption
 	label.add_theme_font_size_override("font_size", size)
 	label.add_theme_color_override("font_color", PINK)
+	if faithful():
+		label.add_theme_font_override("font", UiType.font("heading"))
 	return label
 
 static func button(caption: String, action: Callable, sound: Callable) -> Button:
@@ -97,17 +231,37 @@ static func button(caption: String, action: Callable, sound: Callable) -> Button
 static func title(caption: String) -> ConfigText:
 	var label := ConfigText.new()
 	label.style = "title"
+	if faithful():
+		var look := {"font": UiType.font("display"), "size": UiType.size("display")}
+		label.look_override = {"en": look, "jp": look}
 	label.text = caption
 	return label
 
 static func section(caption: String) -> Section:
 	var heading := Section.new()
+	if faithful():
+		var look := {"font": UiType.font("heading"), "size": UiType.size("heading")}
+		heading.set_title_looks({"en": look, "jp": look})
 	heading.set_texts(caption, caption, "en")
 	return heading
+
+## The installed game's look is there (its tab plates can be made): titles and headings take the measured roles.
+static func faithful() -> bool:
+	return plates([PLATE_TABS[false].selected, PLATE_TABS[false].normal])
 
 static func pill(caption: String, action: Callable, sound: Callable, footer := false) -> Pill:
 	var control := Widgets.light(caption) if footer else Widgets.small(caption)
 	control.accessibility_name = caption
+	var spec: Dictionary = PLATE_PILLS[footer]
+	if plates([spec.normal, spec.focus]):
+		control.art = UiBases.texture(spec.normal)
+		control.focus_art = UiBases.texture(spec.focus)
+		control.art_scale = spec.scale
+		control.cap = spec.cap
+		control.hit_margin = maxf(0.0, (Widgets.TOUCH - control.art.get_height() * spec.scale) / 2.0) + 2.0
+		control.type_role = {"font": UiType.font(spec.role), "size": roundi(UiType.size(spec.role) * spec.scale),
+			"color": spec.ink, "focus_color": spec.focus_ink}
+		control.set_meta(&"plate_pill", true)
 	control.pressed.connect(func():
 		if sound.is_valid(): sound.call("select")
 		if action.is_valid(): action.call())
@@ -115,19 +269,85 @@ static func pill(caption: String, action: Callable, sound: Callable, footer := f
 		if sound.is_valid() and not control.disabled: sound.call("cursor"))
 	return control
 
-## CONFIG-shaped tabs with live labels. Text is baked into the original atlas;
-## these draw the same top-rounded silhouette without baking new captions.
+## CONFIG-shaped tabs with live labels. Text is baked into the original atlas, so when the installed game is
+## there the tab uses its own plate with the label removed (ui_bases.gd) and draws the caption in the measured
+## role (ui_type.gd); otherwise it draws the same top-rounded silhouette procedurally.
 static func tab(caption: String, action: Callable, sound: Callable, selected := false, footer := false) -> Button:
 	var control := button(caption, action, sound)
+	control.set_meta(&"footer_tab", footer)
+	var spec: Dictionary = PLATE_TABS[footer]
+	if UiBases.available(spec.selected) and UiBases.available(spec.normal) and UiBases.texture(spec.selected) != null \
+			and UiBases.texture(spec.normal) != null:
+		control.set_meta(&"plate_tab", true)
+		control.custom_minimum_size = spec.size
+		var fitted := _fit_tab_caption(control, spec)
+		control.set_meta(&"plate_margins", fitted.margins)
+		for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+			control.add_theme_color_override(state, LABEL_PINK)
+		control.add_theme_color_override("font_disabled_color", Color("#F9C3D4"))
+		var glow := PlateGlow.new()
+		glow.name = "PlateGlow"
+		control.add_child(glow)
+		set_tab_selected(control, selected)
+		return control
 	control.custom_minimum_size = Vector2(153 if footer else 163, 46 if footer else 72)
 	control.add_theme_font_override("font", InstallerTheme.display(600))
 	control.add_theme_font_size_override("font_size", 23 if footer else 25)
-	control.set_meta(&"footer_tab", footer)
 	set_tab_selected(control, selected)
 	return control
 
+## A new caption for a tab: refits it to its plate (plate tabs) or just sets it.
+static func set_tab_caption(control: Button, caption: String) -> void:
+	control.text = caption
+	control.accessibility_name = caption
+	if control.get_meta(&"plate_tab", false):
+		var spec: Dictionary = PLATE_TABS[bool(control.get_meta(&"footer_tab", false))]
+		var fitted := _fit_tab_caption(control, spec)
+		control.set_meta(&"plate_margins", fitted.margins)
+		set_tab_selected(control, bool(control.get_meta(&"tab_selected", false)))
+
+static func _fit_tab_caption(control: Button, spec: Dictionary) -> Dictionary:
+	var room: float = spec.size.x - 2.0 * spec.pad
+	if control.get_meta(&"footer_tab", false):
+		# The system plate keeps its corner caps; add a little room for translated actions.
+		var width: float = UiType.font(spec.role).get_string_size(control.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+		control.custom_minimum_size.x = clampf(ceilf(width + spec.pad * 2.0), spec.size.x, 204.0)
+		room = control.custom_minimum_size.x - 2.0 * spec.pad
+	var fitted := UiType.fit(spec.role, control.text, room)
+	# Do not render readable words as a tiny line when a localization is long.
+	var font: Font = fitted.font
+	var size_px := maxi(fitted.size, 17)
+	control.add_theme_font_override("font", font)
+	control.add_theme_font_size_override("font_size", size_px)
+	control.clip_text = true
+	control.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var overflow := font.get_string_size(control.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size_px).x > room
+	var wraps := false
+	if overflow and not control.get_meta(&"footer_tab", false):
+		var paragraph := TextParagraph.new()
+		paragraph.width = room
+		paragraph.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+		paragraph.add_string(control.text, font, size_px)
+		wraps = paragraph.get_line_count() <= 2
+	control.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if wraps else TextServer.AUTOWRAP_OFF
+	control.tooltip_text = control.text if overflow and not wraps else ""
+	control.accessibility_name = control.text
+	var margins := Vector2(4.0, 0.0) if wraps else UiType.baseline_margins(font, size_px, spec.size.y, spec.baseline)
+	return {"margins": margins}
+
+
 static func set_tab_selected(control: Button, selected: bool) -> void:
+	control.set_meta(&"tab_selected", selected)
 	var footer := bool(control.get_meta(&"footer_tab", false))
+	if control.get_meta(&"plate_tab", false):
+		var spec: Dictionary = PLATE_TABS[footer]
+		var margins: Vector2 = control.get_meta(&"plate_margins")
+		var box := UiBases.stylebox(spec.selected if selected else spec.normal,
+			Rect2(spec.pad, margins.x, spec.pad, margins.y))
+		var glow := control.get_node_or_null(^"PlateGlow") as PlateGlow
+		if glow != null:
+			glow.set_plate(box)
+		return
 	var base := Color.WHITE if selected or footer else Color("#fce4ed")
 	for state in ["normal", "hover", "pressed", "focus"]:
 		var shade := base

@@ -11,10 +11,13 @@
  "aquarium.mod_menu.change_failed": [],
  "aquarium.mod_menu.clear_decision": [],
  "aquarium.mod_menu.composition_heading": [],
+ "aquarium.mod_menu.confirmation_no": [],
+ "aquarium.mod_menu.confirmation_yes": [],
  "aquarium.mod_menu.conflict_same_point": [],
  "aquarium.mod_menu.continue_base_campaign": [],
  "aquarium.mod_menu.continue_campaign": [],
  "aquarium.mod_menu.continue_expanded_campaign": [],
+ "aquarium.mod_menu.copy_report": [],
  "aquarium.mod_menu.diagnostics": [],
  "aquarium.mod_menu.diagnostics_heading": [],
  "aquarium.mod_menu.disable": [],
@@ -23,6 +26,11 @@
  ],
  "aquarium.mod_menu.disable_safe_mode": [],
  "aquarium.mod_menu.disable_to_remove": [],
+ "aquarium.mod_menu.empty_import": [],
+ "aquarium.mod_menu.empty_step_activate": [],
+ "aquarium.mod_menu.empty_step_import": [],
+ "aquarium.mod_menu.empty_step_package": [],
+ "aquarium.mod_menu.empty_title": [],
  "aquarium.mod_menu.enable": [],
  "aquarium.mod_menu.enable_operation": [
   "%s"
@@ -31,6 +39,12 @@
  "aquarium.mod_menu.expanded_save_slot": [
   "%s"
  ],
+ "aquarium.mod_menu.filter_all": [],
+ "aquarium.mod_menu.filter_needs_attention": [
+  "%d"
+ ],
+ "aquarium.mod_menu.filter_off": [],
+ "aquarium.mod_menu.filter_on": [],
  "aquarium.mod_menu.hide_title": [],
  "aquarium.mod_menu.import": [],
  "aquarium.mod_menu.import_hint": [],
@@ -39,19 +53,27 @@
  "aquarium.mod_menu.installed_heading": [],
  "aquarium.mod_menu.interface_language": [],
  "aquarium.mod_menu.keep_original": [],
+ "aquarium.mod_menu.last_start_heading": [],
  "aquarium.mod_menu.load_campaign_slot": [
   "%s"
  ],
+ "aquarium.mod_menu.load_mods_again": [],
  "aquarium.mod_menu.load_order": [
   "%d"
  ],
+ "aquarium.mod_menu.load_order_title": [],
+ "aquarium.mod_menu.load_save_action": [],
  "aquarium.mod_menu.locale_failed": [],
+ "aquarium.mod_menu.mod_entry_caption": [],
+ "aquarium.mod_menu.mod_languages": [],
  "aquarium.mod_menu.next_disabled": [],
  "aquarium.mod_menu.next_enabled": [],
+ "aquarium.mod_menu.next_start_caption": [],
  "aquarium.mod_menu.no_composition": [],
  "aquarium.mod_menu.no_diagnostics": [],
  "aquarium.mod_menu.no_issue": [],
  "aquarium.mod_menu.no_packages": [],
+ "aquarium.mod_menu.off_now": [],
  "aquarium.mod_menu.operation_cycle": [],
  "aquarium.mod_menu.operation_failed": [],
  "aquarium.mod_menu.operation_limit": [],
@@ -69,12 +91,24 @@
   "%s"
  ],
  "aquarium.mod_menu.original_campaign": [],
+ "aquarium.mod_menu.package_author": [
+  "%s"
+ ],
  "aquarium.mod_menu.package_count": [
   "%d"
  ],
  "aquarium.mod_menu.package_details": [],
+ "aquarium.mod_menu.package_id": [],
+ "aquarium.mod_menu.package_loaded_normally": [],
+ "aquarium.mod_menu.package_not_loaded": [],
  "aquarium.mod_menu.package_placeholder": [],
  "aquarium.mod_menu.package_settings": [],
+ "aquarium.mod_menu.package_version": [],
+ "aquarium.mod_menu.pending_off": [],
+ "aquarium.mod_menu.pending_on": [],
+ "aquarium.mod_menu.pending_restart_banner": [
+  "%d"
+ ],
  "aquarium.mod_menu.picker_filter": [],
  "aquarium.mod_menu.picker_title": [],
  "aquarium.mod_menu.play_campaign": [
@@ -82,12 +116,27 @@
  ],
  "aquarium.mod_menu.play_composition": [],
  "aquarium.mod_menu.play_composition_extra": [],
+ "aquarium.mod_menu.power_off": [],
+ "aquarium.mod_menu.power_on": [],
+ "aquarium.mod_menu.read_more": [],
+ "aquarium.mod_menu.remove_body": [],
  "aquarium.mod_menu.remove_package": [],
+ "aquarium.mod_menu.remove_question": [
+  "%s"
+ ],
+ "aquarium.mod_menu.replaced_images": [],
  "aquarium.mod_menu.resolution_failed": [],
  "aquarium.mod_menu.resolve_before_play": [],
  "aquarium.mod_menu.restore_title": [],
+ "aquarium.mod_menu.running_now": [],
+ "aquarium.mod_menu.safe_mode_banner": [],
  "aquarium.mod_menu.safe_mode_failed": [],
  "aquarium.mod_menu.safe_mode_hint": [],
+ "aquarium.mod_menu.safe_mode_next_start_badge": [],
+ "aquarium.mod_menu.safe_off_body": [],
+ "aquarium.mod_menu.safe_off_question": [],
+ "aquarium.mod_menu.safe_on_body": [],
+ "aquarium.mod_menu.safe_on_question": [],
  "aquarium.mod_menu.session_active": [],
  "aquarium.mod_menu.session_inactive": [],
  "aquarium.mod_menu.settings": [],
@@ -98,12 +147,22 @@
  "aquarium.mod_menu.stale_resolution": [],
  "aquarium.mod_menu.start_base_campaign": [],
  "aquarium.mod_menu.start_expanded_campaign": [],
+ "aquarium.mod_menu.startup_attention": [
+  "%d"
+ ],
+ "aquarium.mod_menu.startup_ok": [],
  "aquarium.mod_menu.startup_recovery": [],
  "aquarium.mod_menu.story_language": [],
  "aquarium.mod_menu.story_tab": [],
+ "aquarium.mod_menu.technical_info": [],
+ "aquarium.mod_menu.technical_report": [],
  "aquarium.mod_menu.title": [],
  "aquarium.mod_menu.title_screen": [],
  "aquarium.mod_menu.title_visibility_hint": [],
+ "aquarium.mod_menu.turn_on_body": [],
+ "aquarium.mod_menu.turn_on_question": [
+  "%s"
+ ],
  "aquarium.mod_menu.use_compatibility": [
   "%s"
  ],

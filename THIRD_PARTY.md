@@ -115,8 +115,10 @@ project; we did not reconstruct it, and we are not claiming to have done so.
 
 ## Fonts
 
-Fredoka and Gen Jyuu Gothic (源柔ゴシック), used by the installer's interface, under the SIL
-Open Font License 1.1. Copyright holders and the full licence text are in
+Fredoka and Gen Jyuu Gothic (源柔ゴシック), used by the installer's interface, and M PLUS Rounded 1c,
+Rubik, Overpass and Sofia Sans Semi Condensed, used (as subsets and renamed Modified Versions,
+`installation/fonts/roles/`) for live labels on the interface's original plates, and Fira Sans Condensed SemiBold
+for the MODS package names, all under the SIL Open Font License 1.1. Copyright holders, sources and the full licence text are in
 `aquarium-godot/installation/fonts/LICENSES.md`.
 
 ## The original game
@@ -124,4 +126,6 @@ Open Font License 1.1. Copyright holders and the full licence text are in
 The installer uses a small number of original game files so that its screens can be drawn the
 way the original draws them. They are listed, one by one with their origin and purpose, in
 `aquarium-godot/installation/original_art/ORIGINS.md`. No other file from the game is
-included, and the game itself is not distributed: you need your own copy.
+included, and the game itself is not distributed: you need your own copy. The MOD MENU's tab
+plates are not files of the project: `presentation/ui_bases.gd` makes them on the player's device
+from the installed game, following the recipes in `presentation/ui_bases.json`.

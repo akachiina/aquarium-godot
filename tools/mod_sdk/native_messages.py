@@ -14,8 +14,33 @@ CALL = re.compile(r'\b(?:Mod)?UiLocale\.(?:text|template)\(\s*' + LITERAL + r'\s
 FALLBACK = re.compile(r'\s*(?:tr\()?"((?:\\.|[^"\\])*)"')
 
 
+# Keep keys accepted by earlier locale packages when a caption has moved
+# or no longer appears in the current MOD MENU layout.
+LEGACY_MENU_KEYS = {
+    'diagnostics': [],
+    'diagnostics_heading': [],
+    'disable': [],
+    'enable': [],
+    'import_hint': [],
+    'inspect': [],
+    'load_order': ['%d'],
+    'next_disabled': [],
+    'next_enabled': [],
+    'no_issue': [],
+    'no_packages': [],
+    'package_count': ['%d'],
+    'package_details': [],
+    'session_active': [],
+    'session_inactive': [],
+    'title_visibility_hint': [],
+    'visual_applied': ['%s'],
+    'visual_invalid': ['%s'],
+    'visual_shadowed': ['%s'],
+}
+
+
 def collect():
-    result = {}
+    result = {"aquarium.mod_menu." + name: list(tokens) for name, tokens in LEGACY_MENU_KEYS.items()}
     for source in sorted(GAME.glob("*/*.gd")) + sorted(GAME.glob("*/*/*.gd")):
         if source.relative_to(GAME).parts[0] == "tests":
             continue

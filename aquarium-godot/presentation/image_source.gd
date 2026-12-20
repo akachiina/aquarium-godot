@@ -52,11 +52,12 @@ static func clear_skins() -> void:
 
 
 ## {path, kind, stamp} of what `name` means now, or {}.
-static func resolve(name: String) -> Dictionary:
+## `original_only` is for deriving skin-independent controls from the raw installed atlas.
+static func resolve(name: String, original_only := false) -> Dictionary:
 	var path := _path(name)
 	if path.is_empty():
 		return {}
-	if _skins.has(path):
+	if not original_only and _skins.has(path):
 		return {"path": path, "kind": "png", "stamp": _skins[path].stamp}
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:

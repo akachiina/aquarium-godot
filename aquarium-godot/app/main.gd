@@ -47,6 +47,8 @@ const InputEvents := preload("res://presentation/input_events.gd")
 const Preparation := preload("res://presentation/preparation.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
 const LoadTransition := preload("res://presentation/load_transition.gd")
+const ModUiBases := preload("res://presentation/ui_bases.gd")
+const ModUiType := preload("res://presentation/ui_type.gd")
 const ImageSource := preload("res://presentation/image_source.gd")
 const Stage := preload("res://story/story_stage.gd")
 const GAME_ROOT := "user://game"
@@ -133,6 +135,9 @@ func _setup(message: String = "", blocker := "", repair_title := false) -> void:
 
 func _boot() -> void:
 	_diagnostics.mark(&"boot_begin")
+	# A completed install or repair can replace atlases and fonts used by the kit.
+	ModUiBases.release()
+	ModUiType.release()
 	if not _mods_started:
 		_mods_started = true
 		_mods = ModRuntime.new("user://mods", GAME_ROOT, UiFont.menu_font.bind(GAME_ROOT), _play_mod_ui_sound)

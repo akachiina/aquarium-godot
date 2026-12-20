@@ -37,6 +37,12 @@ var rivals := {}:
 		_reshape()
 ## Overrides the style's colour (state colours such as a dimmed label).
 var color_override := Color(0, 0, 0, 0)
+## Overrides the style per language: {"en": {font, size, color}, ...}; a language it lacks keeps the style.
+## The UI Kit sets it to the measured roles (ui_type.gd) when the installed game is there.
+var look_override := {}:
+	set(value):
+		look_override = value
+		_reshape()
 
 var _paragraph := TextParagraph.new()
 var _width := 0.0
@@ -54,11 +60,19 @@ func _on_resized() -> void:
 
 
 func scale_x() -> float:
-	return Theme_.width_of(style, language)
+	return 1.0 if look_override.has(language) else Theme_.width_of(style, language)
+
+
+func _look(code: String) -> Dictionary:
+	if look_override.has(code):
+		var look: Dictionary = Theme_.style(style, code).duplicate()
+		look.merge(look_override[code], true)
+		return look
+	return Theme_.style(style, code)
 
 
 func _reshape() -> void:
-	var look := Theme_.style(style, language)
+	var look := _look(language)
 	_paragraph.clear()
 	_paragraph.add_string(text, look.font, look.size)
 	_paragraph.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
@@ -74,8 +88,8 @@ func _reshape() -> void:
 
 ## The size of `body` in `code`, wrapped to `width` when this wraps and the width is known.
 func _extent(body: String, code: String, width: float) -> Vector2:
-	var look := Theme_.style(style, code)
-	var factor := Theme_.width_of(style, code)
+	var look := _look(code)
+	var factor := 1.0 if look_override.has(code) else Theme_.width_of(style, code)
 	var probe := TextParagraph.new()
 	probe.add_string(body, look.font, look.size)
 	probe.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
@@ -103,7 +117,7 @@ func height_for(width: float) -> float:
 
 
 func _draw() -> void:
-	var look := Theme_.style(style, language)
+	var look := _look(language)
 	var ink: Color = color_override if color_override.a > 0.0 else look.color
 	var factor := scale_x()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2(factor, 1.0))
