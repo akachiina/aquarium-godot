@@ -1,4 +1,6 @@
 extends Node
+
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 ## Keeps the script's sound loops, one-shot effects and dialogue voice apart.
 
 signal voice_started(player: AudioStreamPlayer)
@@ -152,6 +154,8 @@ func play_loop(key: int, sound: String, target: int, initial: int, seconds: floa
 	var fading := seconds > 0.0 and initial != target
 	player.volume_linear = float(initial if fading else target) / 100.0
 	player.play()
+	if FidelityTrace.enabled:
+		FidelityTrace.record("audio_submitted", sound, {"bus": str(player.bus), "loop": true, "gain": player.volume_linear})
 	if fading:
 		_fades[key] = create_tween()
 		_ramp_gain(_fades[key], player, initial, target, seconds, true)
@@ -187,6 +191,9 @@ func set_music(track: int, start := -1, target := 100, seconds := 0.0) -> bool:
 	var fade_in := start >= 0 and start != target and seconds > 0.0
 	_music.volume_linear = _music_base * float(start if fade_in else target) / 100.0
 	_music.play()
+	if FidelityTrace.enabled:
+		FidelityTrace.record("audio_submitted", "bgm/%s.ogg" % row[0],
+			{"bus": str(_music.bus), "gain": _music.volume_linear, "loop": true})
 	if fade_in:
 		_music_tween = create_tween()
 		_ramp_gain(_music_tween, _music, start, target, seconds, true, _music_base) # FadePlay always uses mode 1.
@@ -314,6 +321,8 @@ func play_voice(voice: String, character := -1, level := -1) -> bool:
 	_playing_voice_percent = voice_percent if level < 0 else level
 	$Voice.volume_linear = _playing_voice_percent / 100.0 * clampf(own, 0.0, 100.0) / 100.0
 	$Voice.play()
+	if FidelityTrace.enabled:
+		FidelityTrace.record("audio_submitted", "voice/%s.ogg" % voice.to_lower(), {"bus": str($Voice.bus), "gain": $Voice.volume_linear})
 	voice_started.emit($Voice)
 	return true
 
@@ -393,6 +402,8 @@ func play_effect(sound: String, volume := 100) -> void:
 	player.stream = stream
 	player.volume_linear = volume / 100.0
 	player.play()
+	if FidelityTrace.enabled:
+		FidelityTrace.record("audio_submitted", sound, {"bus": str(player.bus), "gain": player.volume_linear})
 
 
 func stop_effects() -> void:

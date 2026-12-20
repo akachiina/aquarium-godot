@@ -1,5 +1,7 @@
 extends Control
 
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
+
 const GameExit := preload("res://presentation/game_exit.gd")
 const SystemCommands := preload("res://presentation/system_commands.gd")
 const Notice := preload("res://presentation/system_notice.gd")
@@ -74,6 +76,11 @@ var _stop_story_task := false # asked of that task when the game closes
 
 
 func _ready() -> void:
+	for arg: String in OS.get_cmdline_user_args():
+		if arg == "--fidelity-trace":
+			if not FidelityTrace.start("user://fidelity-trace.ndjson"):
+				push_warning("Could not write the fidelity trace.")
+			break
 	get_window().go_back_requested.connect(_on_go_back)
 	InputEvents.map_controller()
 	_settings = Settings.new()
@@ -544,14 +551,10 @@ func _previous_start(target: Dictionary, history: Array) -> void:
 
 
 ## BONUS: the EXTRA MENU over what the player has unlocked. Closing it is the way back to the title.
-func _bonus_voice() -> void:
-	# Bank 4: the CG button is object 8, so SystemVoicePlay(7 + 8 - 8, -1) selects row 27.
-	var path := GAME_ROOT.path_join("system/02074.ogg")
-	if FileAccess.file_exists(path):
-		var voice := _menu_voice_player()
-		voice.stream = AudioStreamOggVorbis.load_from_file(path)
-		if voice.stream != null:
-			voice.play()
+func _bonus_voice(tab := 0) -> void:
+	# Native action 0x88/0x89 selects voice 7/8 (rows 27/28 of SystemVoiceFileName).
+	if int(_settings.value("system_voice_enabled")) == 545:
+		UiSounds.play_menu_voice(_menu_voice_player(), GAME_ROOT, "02074" if tab == 0 else "02075")
 
 
 func _extra() -> void:
@@ -561,6 +564,7 @@ func _extra() -> void:
 		_screen.cancel_start()
 		_screen.show_message("Could not open the original BONUS data.")
 		return
+	screen.tab_changed.connect(_bonus_voice)
 	screen.closed.connect(func() -> void:
 		_diagnostics.mark(&"bonus_return_requested")
 		_ui_cue("cancel")
@@ -1097,6 +1101,8 @@ func _exit_game() -> void:
 
 
 func _exit_tree() -> void:
+	if FidelityTrace.enabled:
+		FidelityTrace.stop()
 	if not _shutting_down:
 		_autosave_on_exit()
 	_progress.flush()
@@ -1117,6 +1123,9 @@ func _exit_tree() -> void:
 
 
 func _show(screen: Control, keep_menu_voice := false) -> void:
+	if FidelityTrace.enabled:
+		FidelityTrace.context(screen.scene_file_path)
+		FidelityTrace.record("screen", screen.scene_file_path)
 	if not keep_menu_voice:
 		_stop_menu_voice()
 	if _screen != null:

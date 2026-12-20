@@ -129,6 +129,13 @@ func _initialize() -> void:
 	s.play([{"c": "icon", "id": 501, "name": "e.spm", "page": 0, "x": 0, "y": 0}, cue])
 	_check(s.picture().layers[501].get("mirror_x", false), "the layer is mirrored")
 
+	# The cast on the ship has no FadeObject call. All three must already be visible
+	# on the first frame; a normal emotion mark stays hidden pending its own fade.
+	s = Stage.new()
+	for args: Array in [[20, "MARINE_3_2.spm", 0, 0, 250, 0], [21, "AQUA_1.spm", 0, 1300, 0, 0],
+			[22, "FUBUKI_1.spm", 0, 1300, 500, 0], [500, "feelicon_x.spm", 0, 200, 100, 1]]:
+		s.play([Commands.cue(0x175, args)])
+		_check(s.picture().layers[args[0]].alpha == (1.0 if args[5] == 0 else 0.0), "creation alpha of %s" % args[1])
 	# SetAnimeObject with flag bit 8 (8 | 1) is pinned to the screen: the camera's world does not move it.
 	cue = Commands.cue(0x175, [12, "WAIT_2.spm", 1, 0, 0, 9])
 	_check(cue.get("screen", false), "flag 9 pins the object to the screen: %s" % [cue])

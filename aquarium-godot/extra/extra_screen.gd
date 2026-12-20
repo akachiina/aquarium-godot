@@ -12,6 +12,7 @@ extends Control
 ## (extra_player.gd): title, elapsed/total time, previous, play/pause, stop, next and the repeat/shuffle mode.
 
 signal closed
+signal tab_changed(tab: int)
 
 const Catalog := preload("res://extra/extra_catalog.gd")
 const Assets := preload("res://presentation/game_assets.gd")
@@ -476,6 +477,7 @@ func select_tab(tab: int) -> void:
 	_tab = tab
 	_dragging_bar = false
 	TabGroup.select(_tab_buttons, _tab)
+	tab_changed.emit(tab)
 	_ui.cue("cursor")
 	queue_redraw()
 

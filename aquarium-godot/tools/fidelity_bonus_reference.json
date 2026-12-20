@@ -1,0 +1,14 @@
+[
+  {
+    "id": "system/02075.ogg",
+    "context": "bonus:tab-switches",
+    "sequence": ["audio_submitted"],
+    "evidence": "PC Extra scene dispatcher case 0x2c: successful MUSIC action 0x89 calls SystemVoicePlay(8, -1); original Config maps index 8 to clip 02075. Reselecting the tab is a no-op."
+  },
+  {
+    "id": "system/02074.ogg",
+    "context": "bonus:tab-switches",
+    "sequence": ["audio_submitted"],
+    "evidence": "PC Extra scene dispatcher case 0x2c: successful CG action 0x88 calls SystemVoicePlay(7, -1); original Config maps index 7 to clip 02074."
+  }
+]

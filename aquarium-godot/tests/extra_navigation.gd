@@ -2,6 +2,7 @@ extends SceneTree
 ## Feed Godot’s mobile Back signal to the gallery using installed game assets.
 const Extra := preload("res://extra/extra_screen.gd")
 const Driver := preload("res://tests/ui_driver.gd")
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const Progress := preload("res://story/story_progress.gd")
 const Saves := preload("res://story/story_saves.gd")
 var failures := 0
@@ -77,10 +78,19 @@ func _run() -> void:
 		root.go_back_requested.emit()
 		await ui.seconds(0.5)
 		check(app._screen == extra and extra.viewing().is_empty(), "Android Back in the viewer returns to the grid only")
+		if FidelityTrace.enabled:
+			FidelityTrace.context("bonus:tab-switches")
 		await _tap(Vector2(1700, 60))
 		check(extra.tab() == 1, "A touchscreen tap selects MUSIC MODE")
+		_check_voice(app._menu_voice, "02075")
+		var first_stream: AudioStream = app._menu_voice.stream
+		await _tap(Vector2(1700, 60))
+		check(app._menu_voice.stream == first_stream, "Reselecting MUSIC does not restart the voice")
 		await _check_cards(extra, ui)
 		await _tap(Vector2(1450, 60))
+		_check_voice(app._menu_voice, "02074")
+		if FidelityTrace.enabled:
+			FidelityTrace.complete_context()
 		await ui.seconds(0.4)
 		await _tap(Vector2(100, 180))
 		await ui.seconds(0.5)
@@ -120,6 +130,14 @@ func _run() -> void:
 	await process_frame
 	print("Extra navigation: ", failures, " failures")
 	quit(int(failures > 0))
+
+
+func _check_voice(player: AudioStreamPlayer, clip: String) -> void:
+	var expected := AudioStreamOggVorbis.load_from_file("user://game/system/%s.ogg" % clip)
+	var actual := player.stream as AudioStreamOggVorbis if player else null
+	check(expected != null and actual != null and player.bus == &"SystemVoice"
+		and actual.packet_sequence.packet_data == expected.packet_sequence.packet_data,
+		"Tab selected the original SystemVoice stream %s" % clip)
 
 
 func _touch(finger: int, down: bool, point: Vector2) -> void:

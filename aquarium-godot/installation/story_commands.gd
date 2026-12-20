@@ -38,8 +38,6 @@ const TEXT_GAPS := {
 # story, or is unknown, which stops it. Nothing else.
 const NO_EFFECT := {
 	0x8A: "EnableSkip/DisableSkip (FUN_0064abc0/bf0) set スキップ無効, which stops a skip while it is not 0 (0x5a74b0, 0x5aabde); the title sets it before the story, yet Ctrl skips right after START on the original, so it does not survive into the story; the scripts' other use only clears it before returning to the title",
-	0x170: "ShowFace (FUN_00643930) takes faces off the hidden list of the message window's portrait, which this game never draws: recorded lines that pass a face have none, in the window or the backlog; the face argument's visible effect is the sprite's expression",
-	0x171: "HideFace (FUN_00643a30): the other half of 0x170",
 	CAMERA_X: "reads the camera; its value is consumed by the pan that follows",
 	CAMERA_Y: "reads the camera; its value is consumed by the pan that follows",
 	0xE7: "waits for the screen's fade or crossfade (FUN_006479b0); every scripted use follows one that already waits",
@@ -125,6 +123,11 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 		# mode 0x12, the shape of WaitMoveObject's 0x11); with anything else it only holds the object's queue.
 		return {"c": "wait_fade", "id": args[0]}
 	match target:
+		0x170, 0x171:
+			# The authored calls operate on every character; don't silently reinterpret a
+			# future request for an individual character as a global change.
+			if args == [-1, 99999, 99999, 99999, 99999, 99999, 99999, 99999]:
+				return {"c": "portraits", "hidden": target == 0x171}
 		0x1F1: # id, file, first and last pattern of the file, flag (FUN_00654180)
 			if args.size() == 5 and args[1] is String and _ints(args, [0, 2, 3, 4]):
 				return {"c": "group", "id": args[0], "name": str(args[1]).to_lower(), "from": args[2], "to": args[3]}
@@ -268,6 +271,10 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 					and _camera(args[4], "y"):
 				var icon := {"c": "icon", "id": args[0], "name": str(args[1]).to_lower(), "page": args[2],
 					"x": args[3], "y": args[4]}
+				# Objects created without flags (e.g. the three animated cast members on the ship)
+				# appear immediately; unlike emotion marks, these scripts never fade them in.
+				if args[5] == 0:
+					icon["visible_on_create"] = true
 				# Flag bit 8 (the 24 scripted uses of 8 | 1, like the pictures and movies that carry it) pins the
 				# object to the screen; the marks of the emotion macros (flag 1) follow the camera's world.
 				if args[5] is int and args[5] & 8 != 0:

@@ -27,6 +27,8 @@ var _font: Font
 var _texts: Array = []
 var _seen: Array = []
 var _minimum_width := 0.0
+var _touch_index := -1
+var _touch_option := -1
 var _hovered := -1
 var _clock := 0.0
 var _entrance_span := 0
@@ -58,6 +60,7 @@ func setup(root: String, font: Font) -> bool:
 func ask(texts: Array, seen: Array, minimum_width := 0.0, entrance_speed := -1) -> void:
 	_entrance_span = 32 - clampi(entrance_speed, 0, 32)
 	_entrance_ticks = 0.0 if entrance_speed >= 0 and not texts.is_empty() else -1.0
+	cancel_contact()
 	_minimum_width = minimum_width
 	_texts = texts
 	_seen = seen
@@ -74,6 +77,48 @@ func _redraw_options() -> void:
 ## The pointer moved to this point of the screen.
 func point_at(point: Vector2) -> void:
 	light(option_at(point))
+
+
+## Direct touch has no hover before contact. Preview a held box; only its owning
+## finger may confirm it, by releasing on that same box.
+func contact(event: InputEvent, point: Vector2, confirm: Callable) -> bool:
+	if not (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		return false
+	if _touch_index < 0:
+		if not event is InputEventScreenTouch or not event.pressed or event.canceled:
+			return false
+		_touch_option = option_at(point)
+		if _touch_option < 0:
+			return false
+		_touch_index = event.index
+	if event.index != _touch_index:
+		return true
+	var target := option_at(point)
+	if event is InputEventScreenTouch and (event.canceled or not event.pressed):
+		var selected := target if target == _touch_option and not event.canceled else -1
+		cancel_contact()
+		if selected >= 0:
+			confirm.call(selected)
+	else:
+		light(target if target == _touch_option else -1)
+	return true
+
+
+func owns_contact() -> bool:
+	return _touch_index >= 0
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT \
+			or (what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree()):
+		cancel_contact()
+
+
+func cancel_contact(finger := -1) -> void:
+	if owns_contact() and (finger == -1 or finger == _touch_index):
+		_touch_index = -1
+		_touch_option = -1
+		light(-1)
 
 
 ## Which option pulses; -1 for none.

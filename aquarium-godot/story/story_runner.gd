@@ -450,6 +450,11 @@ static func _normalized(saved: Dictionary) -> Dictionary:
 			if typeof(value) != typeof(fresh[key]) and not (key == "background" and value is Dictionary):
 				return {}
 			fresh[key] = value
+	# Older saves omit portrait fields. Replaying the same graph supplies the authored cues.
+	if saved.entry.get("expression_portraits") is Dictionary:
+		fresh["expression_portraits"] = saved.entry.expression_portraits
+	if saved.entry.get("portraits_hidden") is bool:
+		fresh["portraits_hidden"] = saved.entry.portraits_hidden
 	# Present only while the screen is zoomed, so a fresh stage does not list it.
 	if saved.entry.get("screen_zoom") is float:
 		fresh["screen_zoom"] = saved.entry.screen_zoom

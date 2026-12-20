@@ -44,6 +44,7 @@ func _check_catalog() -> void:
 	var row: int = Catalog.row_named(catalog, "AQUA_0101EG")
 	check(row >= 0 and catalog.rows[row].page == 1 and catalog.rows[row].file == "aqua_0101aw.spm",
 		"A row names its file, in lower case, and its page")
+	check(catalog.rows[row].portrait == "f_aqua_0101eg.png", "The face is distinct from the standing-sprite atlas")
 	check(catalog.rows[row].character == 0, "A row names its character")
 	check(Catalog.row_named(catalog, "NOBODY") == -1, "An unknown name has no row")
 	var missing: Dictionary = Catalog.load_catalog("user://no-such-game")
@@ -548,7 +549,8 @@ func _check_expressions() -> void:
 	var made: Dictionary = Importer.expressions("@v1「あ@t0244@hMARINE_A201IKい@t0300@hMARINE_A201IKう」", catalog)
 	var row: int = load("res://installation/stand_catalog.gd").row_named(catalog, "MARINE_A201IK")
 	check(made.ok and made.cues.size() == 2 and made.cues[0] == {"c": "expression", "at": 244, "row": row,
-		"character": catalog.rows[row].character, "file": catalog.rows[row].file, "page": catalog.rows[row].page}
+		"character": catalog.rows[row].character, "file": catalog.rows[row].file, "page": catalog.rows[row].page,
+		"portrait": catalog.rows[row].portrait}
 		and made.cues[1].at == 300, "Each @h takes the time of the @t before it: %s" % made)
 	check(Importer.expressions("@hMARINE_A201IKあ", catalog).cues[0].at == 0, "Without @t it is at once")
 	check(Importer.expressions("@t0100あ@hい", catalog).cues.is_empty(), "A bare @h names no sprite")

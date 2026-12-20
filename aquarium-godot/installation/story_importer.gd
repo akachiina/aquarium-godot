@@ -308,6 +308,8 @@ static func _block_nodes(block: Dictionary, plane: Dictionary, scene: String, or
 				var said: Variant = call.args[1]
 				if said is int and said >= 0 and said < catalog.rows.size():
 					line.cues.append(_expression(0, said, catalog))
+					line["portrait"] = catalog.rows[said].get("portrait", "")
+					line["portrait_character"] = catalog.rows[said].character
 				var changes := expressions(text, catalog)
 				if not changes.ok:
 					line.blocked.append("@h")
@@ -470,7 +472,7 @@ static func expressions(text: String, catalog: Dictionary) -> Dictionary:
 static func _expression(at: int, row: int, catalog: Dictionary) -> Dictionary:
 	var found: Dictionary = catalog.rows[row]
 	return {"c": "expression", "at": at, "row": row, "character": found.character, "file": found.file,
-		"page": found.page}
+		"page": found.page, "portrait": found.get("portrait", "")}
 
 
 static func _voice(text: String, voice_directory := "user://game/voice") -> String:

@@ -107,6 +107,11 @@ func _input(event: InputEvent) -> void:
 			_mouse = true
 		return
 	var previous := _choice.lit()
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		if _choice.contact(event, _point(_choice.make_input_local(event).position), _select):
+			if _choice.lit() >= 0 and previous != _choice.lit() and is_processing_input():
+				_cursor.play()
+		return
 	if event is InputEventMouseMotion:
 		_choice.point_at(_point(_choice.make_input_local(event).position))
 		if _choice.lit() >= 0 and _choice.lit() != previous:
@@ -123,6 +128,10 @@ func _input(event: InputEvent) -> void:
 		option = _choice.option_at(_point(_choice.make_input_local(event).position))
 	elif event.is_action_pressed("ui_accept") and not event.is_echo():
 		option = maxi(0, previous)
+	_select(option)
+
+
+func _select(option: int) -> void:
 	if option < 0:
 		return
 	set_process_input(false)

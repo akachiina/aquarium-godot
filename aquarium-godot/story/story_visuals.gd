@@ -1,4 +1,6 @@
 extends RefCounted
+
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 ## Draws a stage picture from the PC's visual rows and sprite files.
 ## Camera, verified against the original: cam = row base + script (x, y) x the row's movement scale
 ## (columns 5 and 6, percent), and the zoom is applied about the image centre, so the visible region
@@ -34,6 +36,14 @@ static func cache() -> Cache:
 	if _cache == null:
 		_cache = Cache.new(Limits.image_bytes())
 	return _cache
+
+
+## Both sizes use the original face atlases and the same bounded cache as stage pictures.
+static func portrait(file: String) -> Texture2D:
+	if file.is_empty() or file != file.get_file() or not file.ends_with(".png"):
+		return null
+	var path := "face/" + file
+	return cache().load_now(path, ImageSource.image.bind(path))
 
 
 ## Forgets what was last drawn on each canvas, so that dropping from the cache frees it.
@@ -221,6 +231,8 @@ func draw_picture(canvas: CanvasItem, picture: Dictionary, destination: Rect2, o
 					var pivot := offset + Vector2(size.x if scale.x < 0.0 else 0.0, size.y if scale.y < 0.0 else 0.0)
 					canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, pivot))
 					canvas.draw_texture(texture, Vector2.ZERO, Color(1, 1, 1, alpha))
+					if FidelityTrace.enabled and alpha > 0.0:
+						FidelityTrace.record("draw_submitted", str(layer.name), {"type": "object"}, true)
 			continue
 		# Effects are placed in the camera's world; the exclamation mark shows it on a shifted picture.
 		if not layer.get("screen", false):
@@ -283,6 +295,8 @@ func _draw_movie(canvas: CanvasItem, slot: int, layer: Dictionary, full: Transfo
 		return
 	canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, offset))
 	var size := Vector2(layer.w, layer.h) * float(layer.scale) / 100.0
+	if FidelityTrace.enabled and alpha > 0.0 and size.x > 0.0 and size.y > 0.0:
+		FidelityTrace.record("draw_submitted", str(layer.name), {"type": "movie", "slot": slot}, true)
 	if layer.media == "nmv":
 		canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, offset)
 			* Transform2D(0.0, Vector2(1.0, -1.0), 0.0, Vector2(0.0, size.y)))
@@ -348,6 +362,8 @@ func _draw_visual(canvas: CanvasItem, row: int, camera: Vector2, zoom: Vector2, 
 	var view := _view(row)
 	var texture := _fetch(_view_need(view, gray), canvas)
 	if texture != null:
+		if FidelityTrace.enabled and opacity > 0.0:
+			FidelityTrace.record("draw_submitted", "visual.dat:%d" % row, {"type": "visual"}, true)
 		var tint: Color = WARM_LUMA if warm else view.tint
 		_draw_cropped(canvas, texture, seen, Color(tint, opacity), white)
 
@@ -503,6 +519,8 @@ func _object_image(image: String) -> Array:
 ## The texture for a [key, build] pair, built here and now if nothing asked for it in time.
 func _fetch(need: Array, canvas: CanvasItem) -> Texture2D:
 	var texture := cache().load_now(need[0], need[1])
+	if FidelityTrace.enabled:
+		FidelityTrace.record("texture_ready" if texture != null else "texture_unavailable", str(need[0]), {}, true)
 	if texture != null:
 		var id := canvas.get_instance_id()
 		var frame := Engine.get_process_frames()

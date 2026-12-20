@@ -1,8 +1,10 @@
 extends RefCounted
 ## Data-only bridge from SPM pages to Godot rectangles and textures.
 
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const Reader := preload("res://presentation/spm_reader.gd")
 
+var _source := ""
 var _pages: Array
 var _images: Array
 var _sequences: Array
@@ -18,6 +20,7 @@ func open(path: String) -> bool:
 		return false
 	_page_images.clear()
 	_sequence_images.clear()
+	_source = path.get_file().to_lower()
 	_pages = model.pages
 	_images = model.images
 	_sequences = model.sequences
@@ -39,13 +42,17 @@ func save_catalog(path: String) -> bool:
 func open_catalog(path: String) -> bool:
 	if not FileAccess.file_exists(path):
 		return false
-	return open_model(JSON.parse_string(FileAccess.get_file_as_string(path)))
+	var opened := open_model(JSON.parse_string(FileAccess.get_file_as_string(path)))
+	if opened:
+		_source = path.get_file().to_lower()
+	return opened
 
 
 ## The same data as a catalog file, already parsed (the installer builds its own before there is a game).
 func open_model(model: Variant) -> bool:
 	if not model is Dictionary or not model.get("pages") is Array or not model.get("images") is Array:
 		return false
+	_source = ""
 	_pages = model.pages
 	_images = model.images
 	_page_images.clear()
@@ -178,6 +185,9 @@ func draw_page(canvas: CanvasItem, index: int, offset: Vector2, alpha: float, ti
 		canvas.draw_texture_rect_region(
 			texture, destination, _rect(region.src_rect), tint
 		)
+		if FidelityTrace.enabled and tint.a > 0.0 and destination.has_area():
+			FidelityTrace.record("draw_submitted", str(_images[image_index]).to_lower(),
+				{"spm": _source, "page": index}, true)
 
 
 ## The page with every line moved sideways: line y by wave.amplitude * sin of

@@ -22,6 +22,8 @@ const SCREEN_TARGET := -999 # tween and jitter target for the whole picture
 const MUSIC_CHANNEL := -1000
 
 # Persistent picture and sound state.
+var portraits_hidden := false
+var expression_portraits := {} # stand character -> last expression, including timed @h changes
 var window := false
 var background: Variant = null # {row, x, y, zoom, gray}
 var layers := {} # id -> {kind, row|name+page, x, y, scale_x, scale_y, angle, alpha, pulse?}
@@ -218,6 +220,10 @@ func state() -> Dictionary:
 	var kept := {"window": window, "background": background.duplicate() if background != null else null,
 		"layers": layers.duplicate(true), "stands": _stands.state(), "fade": fade, "loops": loops.duplicate(), "music": music,
 		"ended": ended}
+	if not expression_portraits.is_empty():
+		kept["expression_portraits"] = expression_portraits.duplicate()
+	if portraits_hidden:
+		kept["portraits_hidden"] = true
 	if music_volume != 100:
 		kept["music_volume"] = music_volume # left out at the default, so recorded states keep their shape
 	if not loop_levels.is_empty():
@@ -245,6 +251,8 @@ func state() -> Dictionary:
 
 func restore(saved: Dictionary) -> void:
 	window = saved.window
+	portraits_hidden = saved.get("portraits_hidden", false)
+	expression_portraits = saved.get("expression_portraits", {}).duplicate()
 	background = saved.background.duplicate() if saved.background != null else null
 	layers = saved.layers.duplicate(true)
 	_stands.restore(saved.get("stands", {}))
@@ -468,10 +476,27 @@ func _run_remaining(audible: bool) -> void:
 	_express_all()
 
 
+## The original suppresses the dialogue face when the speaker's own stand is present
+## (CFace, FUN_00668880). The backlog has no such suppression.
+func window_portrait(line: Dictionary) -> String:
+	if not window or portraits_hidden or str(line.get("portrait", "")).is_empty():
+		return ""
+	var speaker := int(line.get("portrait_character", -1))
+	if _stands.has_character(speaker):
+		return ""
+	return str(expression_portraits.get(str(speaker), line.portrait))
+
+
+func _express(change: Dictionary, composed := false) -> void:
+	if change.has("portrait"):
+		expression_portraits[str(change.character)] = change.portrait
+	_stands.express(change, composed)
+
+
 ## Whatever was still waiting for its time happens now.
 func _express_all() -> void:
 	for waiting: Dictionary in _later:
-		_stands.express(waiting.change)
+		_express(waiting.change)
 	_later.clear()
 
 
@@ -552,6 +577,8 @@ func _run(cue: Dictionary, audible: bool) -> void:
 	var blocks := bool(cue.get("wait", false))
 	var id := int(cue.get("id", 0))
 	match str(cue.c):
+		"portraits":
+			portraits_hidden = cue.hidden
 		"window":
 			window = cue.open
 		"wait":
@@ -665,7 +692,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 				layers[id]["screen"] = true # drawn in screen coordinates, not the camera's world
 			if cue.has("cell"):
 				layers[id]["cell"] = cue.cell # a fixed entry of the sequence, not its animation
-			layers[id]["alpha"] = 0.0 # Effects start unseen and are faded in.
+			layers[id]["alpha"] = 1.0 if cue.get("visible_on_create", false) else 0.0
 			_ages[id] = 0.0
 		"movie":
 			blocks = false # The movie owns its wait; a second duration timer would survive a manual skip.
@@ -740,7 +767,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			if cue.at > 0:
 				_later.append({"left": cue.at * 0.6, "change": cue}) # centiseconds to frames
 			else:
-				_stands.express(cue, _composing())
+				_express(cue, _composing())
 		"stand_wait":
 			if cue.finish:
 				_stands.land(cue.place)
@@ -1106,7 +1133,7 @@ func _move(frames: float) -> void:
 		waiting.left -= frames
 		if waiting.left <= 0.001:
 			_later.erase(waiting)
-			_stands.express(waiting.change)
+			_express(waiting.change)
 	if transition != null:
 		transition.elapsed += frames
 		if transition.elapsed >= transition.frames:

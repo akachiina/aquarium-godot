@@ -6,6 +6,8 @@ signal voice_requested(voice: String, character: int)
 signal jump_requested(index: int)
 signal system_requested(index: int) ## SAVE, LOAD, CONFIG, TITLE, EXIT (0-4); BACK closes the backlog itself
 
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
+const Visuals := preload("res://story/story_visuals.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const Panels := preload("res://story/story_panels.gd")
@@ -38,6 +40,7 @@ const BOX_TEXT := 9
 const VOICE_ICON := 12
 const FIRST_ROW := 65 # button.dat rows 65-70 are the system bar
 
+var _painted_portraits: Array[Texture2D] = []
 var _background: Texture2D
 var _atlas: Pages
 var _footer: Pages
@@ -192,6 +195,8 @@ func _layout(rows: Array) -> void:
 	var top := 0.0
 	for row: Dictionary in rows:
 		var entry := {"top": top, "voice": str(row.get("voice", "")), "character": int(row.get("character", -1)), "lines": []}
+		if not row.get("stage", {}).get("portraits_hidden", false):
+			entry["portrait"] = str(row.get("portrait", ""))
 		var lines: Array = entry.lines
 		if row.has("options"):
 			lines.append({"text": "[Select Item]", "ink": MENU_INK, "x": TEXT_X})
@@ -212,6 +217,9 @@ func _layout(rows: Array) -> void:
 			for index in wrapped.size():
 				lines.append({"text": wrapped[index], "ink": ink, "x": TEXT_X + (hang if index > 0 else 0)})
 		entry["height"] = lines.size() * LINE_STEP + PADDING
+		if not str(entry.get("portrait", "")).is_empty():
+			# CBackLogText reserves the face height plus two margins (system.dat 441).
+			entry.height = maxf(entry.height, 197 + 2 * 23)
 		_entries.append(entry)
 		top += entry.height
 	_total = top
@@ -361,6 +369,7 @@ func _draw() -> void:
 
 
 func _draw_entries() -> void:
+	_painted_portraits.clear()
 	_rows_view.draw_set_transform(Vector2.ZERO, 0, size / SCREEN)
 	var lit := _lit_entry()
 	var voice_lit := _voice_lit_entry()
@@ -378,7 +387,16 @@ func _draw_entries() -> void:
 			_box(BOX_TEXT, Rect2(TEXT_PANEL_X + 2, y + 3, 1298, entry.height - 3))
 		if index == voice_lit:
 			_box(BOX_VOICE, Rect2(VOICE_PANEL_X + 2, y + 3, 340, entry.height - 3))
-		var baseline := y + FIRST_BASELINE
+		if not str(entry.get("portrait", "")).is_empty():
+			var portrait := Visuals.portrait(entry.portrait)
+			if portrait != null:
+				_painted_portraits.append(portrait)
+				var origin := Vector2(VOICE_PANEL_X + 222, y + entry.height / 2.0) - (portrait.get_size() / 2).floor()
+				_rows_view.draw_texture(portrait, origin, Color(1, 1, 1, _background_alpha))
+				if FidelityTrace.enabled and _background_alpha > 0.0:
+					FidelityTrace.record("draw_submitted", "face/" + entry.portrait, {"type": "backlog_portrait"}, true)
+		var text_height: float = entry.lines.size() * LINE_STEP + PADDING
+		var baseline: float = y + FIRST_BASELINE + (entry.height - text_height) / 2.0
 		for line: Dictionary in entry.lines:
 			if not str(line.text).is_empty():
 				_dialogue.draw_cells(_rows_view, line.text, Vector2(line.x, baseline), line.ink, _text_alpha, size / SCREEN)

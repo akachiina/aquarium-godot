@@ -22,6 +22,7 @@ const Table := preload("res://config/button_table.gd")
 const TouchGestures := preload("res://story/touch_gestures.gd")
 const Settings := preload("res://config/settings.gd")
 const Library := preload("res://story/story_library.gd")
+const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const Runner := preload("res://story/story_runner.gd")
 const BackHistory := preload("res://story/story_back_history.gd")
 const InfoMessage := preload("res://presentation/system_notice.gd")
@@ -62,6 +63,7 @@ var _bgm_menu_open := false
 var _message_icons: MessageIcons
 var _dialogue := DialogueView.new()
 var _visuals := Visuals.new()
+var _window_portrait: Texture2D
 var _message_window := SpritePages.new()
 var _runner: Runner
 var _upcoming := {} # what the next advance would bring
@@ -747,6 +749,7 @@ func _input(event: InputEvent) -> void:
 		viewport.set_input_as_handled()
 		return
 	if event is InputEventScreenTouch and event.canceled:
+		_choice.cancel_contact(event.index)
 		_touch.cancel()
 		if not covered():
 			$Panels.handle_event(event)
@@ -767,6 +770,7 @@ func _input(event: InputEvent) -> void:
 	if _stage.input_locked and (cancel_action or event is InputEventKey
 			or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag
 			or event is InputEventJoypadButton):
+		_choice.cancel_contact()
 		_touch.cancel()
 		viewport.set_input_as_handled()
 		return
@@ -823,9 +827,16 @@ func _input(event: InputEvent) -> void:
 	if _choice.visible and not $Panels.has_key_focus() and _move_in_menu(event):
 		viewport.set_input_as_handled()
 		return
+	if _choice.visible and _choice.owns_contact() and _choice_contact(event):
+		viewport.set_input_as_handled()
+		return
 	if $Panels.handle_event(event):
 		if event is InputEventScreenTouch and event.pressed:
 			_touch.claim()
+		viewport.set_input_as_handled()
+		return
+	if _choice.visible and _choice_contact(event):
+		_touch.claim()
 		viewport.set_input_as_handled()
 		return
 	if not _speed_mode.is_empty() and InputEvents.is_cancel(event):
@@ -959,6 +970,12 @@ func _move_in_menu(event: InputEvent) -> bool:
 		return false
 	_choice.light(next)
 	return true
+
+
+func _choice_contact(event: InputEvent) -> bool:
+	if not (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		return false
+	return _choice.contact(event, make_input_local(event).position * SCREEN / size, _answer)
 
 
 ## A click or touch takes the box under it; accept takes the lit one, or lights the first.
@@ -1201,6 +1218,10 @@ func _waiting_for_voice() -> bool:
 func _show_line() -> void:
 	if _waiting_for_voice():
 		return
+	if FidelityTrace.enabled:
+		var beat := str(_line().get("id", ""))
+		FidelityTrace.context(_runner.language + "/" + beat)
+		FidelityTrace.record("message_ready", beat)
 	if _voice_pending and _speed_mode != "skip_speed":
 		$Audio.voice_percent = _stage.voice_volume
 		_play_line_voice()
@@ -1765,6 +1786,7 @@ func _notification(what: int) -> void:
 
 
 func _interrupt_input() -> void:
+	_choice.cancel_contact()
 	release_held_commands()
 	_touch.cancel()
 	_gesture_from = Vector2(-1e9, -1e9)
@@ -1853,6 +1875,13 @@ func _paint_text(canvas: CanvasItem) -> void:
 		return
 	if presenting():
 		return
+	var face := _stage.window_portrait(_line())
+	_window_portrait = Visuals.portrait("b" + face) if not face.is_empty() else null
+	if _window_portrait != null:
+		# Window origin (0,720) plus system.dat columns 366/367.
+		canvas.draw_texture(_window_portrait, Vector2(-70, 738))
+		if FidelityTrace.enabled:
+			FidelityTrace.record("draw_submitted", "face/b" + face, {"type": "message_portrait"}, true)
 	if _line_rules_visible():
 		for row: int in _rule_alpha:
 			var origin := _rule_origin + Vector2(0, _dialogue.body_row_spacing() * row)

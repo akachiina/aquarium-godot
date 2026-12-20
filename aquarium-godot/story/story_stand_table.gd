@@ -101,6 +101,13 @@ func run(cue: Dictionary, composed: bool, camera: Vector2) -> void:
 					_queue(entry, "shake", shake, cue.queued)
 
 
+func has_character(character: int) -> bool:
+	for place: int in _stands:
+		if _stands[place].character == character:
+			return true
+	return false
+
+
 ## A new face (a line's row, or an @h mark): every sprite of the character takes it where it stands,
 ## at once while the screen is being composed (FUN_005b5a00).
 func express(change: Dictionary, composed := false) -> void:
