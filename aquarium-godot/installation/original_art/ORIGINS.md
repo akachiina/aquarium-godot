@@ -18,3 +18,27 @@ All original game assets belong to their respective copyright holders, COVER Cor
 | `cursor.ogg` | `system/systemse_cursor.ogg` | unchanged | Cursor move sound | 7919 |
 | `select.ogg` | `system/systemse_select.ogg` | unchanged | Selection sound | 11562 |
 | `cancel.ogg` | `system/systemse_cancel.ogg` | unchanged | Cancel sound | 14222 |
+
+## MOD MENU reuse
+
+The MOD MENU reuses the existing `bullet.png`, `pill_big.png` and
+`pill_action.png` adapters for section headings and controls. It also uses
+the existing procedural INSTALL MENU background and uses licensed display
+fonts documented in [fonts/LICENSES.md](../fonts/LICENSES.md). This adds no
+new original game files or derivative bitmaps. The TITLE still reads its
+logo and original button atlases from the user's installed game; MOD is a
+new dynamic label, not a relabelled or redistributed atlas page. Optional
+mod icons come from each mod package, not from the game.
+
+### MOD label on TITLE
+
+`mod_title_off.png` and `mod_title_on.png` are new artwork, not crops or
+retouched copies of game files. The PC installation's `system/title_button.spm`
+and `system/titlebutton_off.png` / `system/titlebutton_on.png` were measured
+for placement, alpha falloff, the two lines of text and the pink/blue colours.
+The new plates use the already licensed Fredoka and Gen Jyuu Gothic families,
+a white antialiased rim and a blurred halo; they are reproducible with
+`python3 tools/make_mod_title_art.py` (Pillow). The same TITLE sprite slide,
+quantized white hover pulse and native system sounds apply. In the visible
+layout the original sprites are only translated vertically; hiding MOD
+restores the original bounds and focus order.

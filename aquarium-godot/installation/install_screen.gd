@@ -171,7 +171,6 @@ func _build() -> void:
 	add_child(_sheet)
 	_title = ConfigText.new()
 	_title.style = "title"
-	_title.text = "INSTALL MENU" # English in both languages, as CONFIG and LOAD MENU
 	add_child(_title)
 
 	_body = MarginContainer.new()
@@ -464,11 +463,14 @@ func _link_focus() -> void:
 
 ## Everything that shows state, redrawn from the fields: language, folder check, mode, notices.
 func _apply() -> void:
+	_title.text = _strings.t("INSTALL MENU")
+	if _exit.art == null:
+		_exit.text = _strings.t("EXIT") # The ordinary tab carries its label in its texture.
 	_say(_welcome, func(words: Strings) -> String:
 		return words.t("Welcome aboard! Let's get everything ready. Just a little preparation, and you'll be all set to enjoy AQUARIUM!"))
-	_folder_heading.set_texts("Game Folder", _japanese.t("Game Folder"), language)
-	_language_heading.set_texts("Language", _japanese.t("Language"), language)
-	_install_heading.set_texts("Install", _japanese.t("Install"), language)
+	_apply_heading(_folder_heading, "Game Folder")
+	_apply_heading(_language_heading, "Language")
+	_apply_heading(_install_heading, "Install")
 	for text: ConfigText in [_welcome, _path, _status, _need_label, _need_value, _free_label, _free_value, _stage, _percent, _legal, _link]:
 		text.language = language
 	for button: Control in [_change, _install, _cancel, _exit, _welcome_option]:
@@ -504,6 +506,11 @@ func _apply() -> void:
 	_change.set_enabled(not busy)
 	_install.set_enabled(not busy and state == "ok" and _startup_block.is_empty())
 	_arrange() # texts changed length: the footer's height and focus links follow
+
+
+func _apply_heading(node: Heading, msgid: String) -> void:
+	var pair := _strings.heading_forms(msgid)
+	node.set_texts(pair[0], pair[1], language)
 
 
 ## Sets a text in the current language and tells it its other-language form, so that the layout keeps the
@@ -684,13 +691,13 @@ func _ask_stop() -> void:
 		return
 	_window.ask(_strings.t("Stop the installation?"),
 		_strings.t("What was already unpacked is kept, and the next installation goes on from there."),
-		[{"id": "stop", "text": "YES"}, {"id": "keep", "text": "NO"}], "keep", "keep", language)
+		[{"id": "stop", "text": _strings.t("YES")}, {"id": "keep", "text": _strings.t("NO")}], "keep", "keep", language)
 
 
 func _ask_exit() -> void:
 	_window.ask(_strings.t("Exit AQUARIUM?"),
 		_strings.t("What was already unpacked is kept, and the next installation goes on from there.") if _mode == "installing" else "",
-		[{"id": "exit", "text": "YES"}, {"id": "stay", "text": "NO"}], "stay", "stay", language)
+		[{"id": "exit", "text": _strings.t("YES")}, {"id": "stay", "text": _strings.t("NO")}], "stay", "stay", language)
 
 
 func _stop(then_quit: bool) -> void:

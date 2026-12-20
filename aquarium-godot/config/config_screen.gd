@@ -53,6 +53,7 @@ var _confirmation_action: Callable
 var _confirmation_preference: String
 var _confirmation_disabled_option: int
 var _footer_home: Array[Vector2] = []
+var mod_locale_factory := Callable()
 
 
 func setup(layout: Layout, assets: Assets, settings: Settings, speak_on_entry: bool = true,
@@ -71,7 +72,7 @@ func _ready() -> void:
 	%Backdrop.texture = _layout.backdrop if _layout.backdrop != null else _assets.texture("config.background")
 	SystemBar.setup_button(%Back, _layout.atlases.systembar, _layout.rows[70])
 	%Back.pressed.connect(_back)
-	_connect_focus(%Back, _layout.rows[70][6])
+	_connect_focus(%Back, _layout.rows[70][6], 70)
 	_build_footer()
 	%TextPreview.setup(_settings, _assets.root)
 	%Help.setup(_assets.root, %TextPreview.sample_font(), _settings)
@@ -88,7 +89,7 @@ func _ready() -> void:
 		if button != null:
 			button.pressed.connect(_open_tab.bind(tab))
 			%Tabs.add_child(button)
-			_connect_focus(button, row[6])
+			_connect_focus(button, row[6], 107 + tab)
 		_tab_buttons.append(button)
 	_make_button(116, "tabbar", %Tabs, _request_reset)
 	_open_tab(0)
@@ -129,6 +130,7 @@ func reopen(speak_on_entry: bool, can_save: bool, shared_bars_visible: bool) -> 
 	if _opening != null and _opening.is_valid():
 		_opening.kill()
 	_refresh_tab()
+	_sync_mod_locale()
 	_start_entry()
 
 
@@ -265,7 +267,7 @@ func _open_tab(tab: int) -> void:
 			slider.name = "Row%d" % index
 			%Controls.add_child(slider)
 			slider.value_changed.connect(_slider_changed.bind(binding))
-			_connect_focus(slider, row[6])
+			_connect_focus(slider, row[6], index)
 		else:
 			control = _make_button(index, binding.atlas, %Controls, _activate.bind(binding))
 		if control != null:
@@ -273,11 +275,27 @@ func _open_tab(tab: int) -> void:
 			displayed.control = control
 			_bindings.append(displayed)
 	_refresh_tab()
+	_sync_mod_locale()
 	if tab == TEXT_TAB:
 		%TextPreview.preview()
 	if _tab_buttons[tab] != null:
 		_tab_buttons[tab].grab_focus()
 	_help("")
+
+
+func _sync_mod_locale() -> void:
+	var previous := %Controls.get_node_or_null("ModInterfaceLanguage")
+	if previous != null:
+		%Controls.remove_child(previous)
+		previous.queue_free()
+	if _tab != 0 or not mod_locale_factory.is_valid():
+		return
+	var picker := mod_locale_factory.call() as Control
+	if picker != null:
+		picker.name = "ModInterfaceLanguage"
+		picker.position = Vector2(95, 910)
+		picker.size = Vector2(720, 54)
+		%Controls.add_child(picker)
 
 
 ## Row 292 has a hit area but no button sprite. Its original centre is the sample itself.
@@ -288,7 +306,7 @@ func _make_sample_switch() -> void:
 	var row: Array = _layout.rows[292]
 	target.position = ORIGIN + Vector2(row[0], row[1]) - target.size * 0.5
 	%Controls.add_child(target)
-	_connect_focus(target, row[6])
+	_connect_focus(target, row[6], 292)
 	target.pressed.connect(func() -> void:
 		if _closing or %Confirmation.visible:
 			return
@@ -304,15 +322,16 @@ func _make_button(index: int, atlas: String, parent: Control, action: Callable) 
 		return null
 	button.pressed.connect(action)
 	parent.add_child(button)
-	_connect_focus(button, row[6])
+	_connect_focus(button, row[6], index)
 	return button
 
 
-func _connect_focus(control: Control, text: String) -> void:
+func _connect_focus(control: Control, text: String, row := -1) -> void:
+	var key := "aquarium.native.config.help.%d" % row if row >= 0 else ""
 	control.mouse_entered.connect(_mouse_hover.bind(control))
-	control.mouse_entered.connect(_show_control_help.bind(control, text))
+	control.mouse_entered.connect(_show_control_help.bind(control, text, key))
 	control.mouse_exited.connect(_help.bind(""))
-	control.focus_entered.connect(_keyboard_focus.bind(control, text))
+	control.focus_entered.connect(_keyboard_focus.bind(control, text, key))
 
 
 func _focus_sound(_control: Control) -> void:
@@ -325,17 +344,17 @@ func _mouse_hover(control: Control) -> void:
 	_focus_sound(control)
 
 
-func _keyboard_focus(control: Control, text: String) -> void:
+func _keyboard_focus(control: Control, text: String, key := "") -> void:
 	var from_keyboard := not control.get_global_rect().has_point(get_global_mouse_position())
 	if control is AtlasButton:
 		control.highlight_focus = from_keyboard
 	if from_keyboard:
 		_focus_sound(control)
-		_show_control_help(control, text)
+		_show_control_help(control, text, key)
 
 
-func _show_control_help(control: Control, text: String) -> void:
-	_help(text, control.get_global_rect())
+func _show_control_help(control: Control, text: String, key := "") -> void:
+	_help(text, control.get_global_rect(), key)
 	if _tab == 0:
 		for binding: Dictionary in _bindings:
 			if binding.control == control and binding.kind == "option":
@@ -343,7 +362,7 @@ func _show_control_help(control: Control, text: String) -> void:
 				break
 
 
-func _help(text: String, bounds := Rect2()) -> void:
+func _help(text: String, bounds := Rect2(), key := "") -> void:
 	# Removing a hovered child can emit mouse_exited while this screen is being freed.
 	if is_queued_for_deletion() or not has_node("%Confirmation"):
 		return
@@ -352,7 +371,7 @@ func _help(text: String, bounds := Rect2()) -> void:
 	if %Confirmation.visible:
 		return
 	%Help.present(text if PcHelp.enabled(_settings) else "",
-		get_global_transform().affine_inverse() * bounds, size)
+		get_global_transform().affine_inverse() * bounds, size, null, key)
 
 
 func _footer_controls() -> Array[Control]:
@@ -376,7 +395,7 @@ func _build_footer() -> void:
 		elif i == 4:
 			button.pressed.connect(_exit_game)
 		add_child(button)
-		_connect_focus(button, _layout.rows[65 + i][6])
+		_connect_focus(button, _layout.rows[65 + i][6], 65 + i)
 	_footer_home = []
 	for control in _footer_controls():
 		_footer_home.append(control.position)

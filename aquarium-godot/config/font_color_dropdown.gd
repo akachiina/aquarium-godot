@@ -2,6 +2,8 @@ extends "res://presentation/atlas_button.gd"
 ## CFontColorDropDownList: original artwork, labels and hit areas; no native popup.
 
 signal item_selected(index: int)
+const UiLocale := preload("res://presentation/ui_locale.gd")
+
 signal hover_description(text: String, bounds: Rect2)
 
 const AtlasButton := preload("res://presentation/atlas_button.gd")
@@ -65,7 +67,7 @@ func _ready() -> void:
 		item.mouse_exited.connect(hover_description.emit.bind("", Rect2()))
 		item_list.add_child(item)
 		var label := _make_label(item)
-		label.text = _names[index]
+		_set_name(label, index)
 		label.add_theme_color_override("font_color", _colors[index])
 		_item_labels.append(label)
 	item_list.hide()
@@ -89,9 +91,9 @@ func select(index: int) -> void:
 	if index < 0 or index >= item_count:
 		return
 	selected = index
-	text = _names[index]
+	text = palette_name(index, _names[index])
 	if _label != null:
-		_label.text = text
+		_set_name(_label, index)
 		_select_label_color()
 
 
@@ -124,7 +126,7 @@ func _choose(index: int) -> void:
 
 
 func _describe_item(index: int, item: Control) -> void:
-	hover_description.emit(_names[index], item.get_global_rect())
+	hover_description.emit(palette_name(index, _names[index]), item.get_global_rect())
 
 
 func _input(event: InputEvent) -> void:
@@ -136,3 +138,12 @@ func _input(event: InputEvent) -> void:
 	if cancel or outside:
 		close()
 		get_viewport().set_input_as_handled()
+
+static func palette_name(index: int, source: String) -> String:
+	return UiLocale.text("config.font_color.%d" % (index + 1), source)
+
+
+func _set_name(label: Label, index: int) -> void:
+	var translated := palette_name(index, _names[index])
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS if translated != _names[index] else TextServer.OVERRUN_NO_TRIMMING
+	label.text = translated

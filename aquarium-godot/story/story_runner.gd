@@ -3,6 +3,7 @@ extends RefCounted
 ## It plays nothing and makes no sound; the story screen presents the steps it hands out.
 ## A step is {kind: "line", line, cues} or {kind: "choice", choice, cues} or {kind: "stop", reason}.
 
+const Campaigns := preload("res://mods/mod_campaigns.gd")
 const Library := preload("res://story/story_library.gd")
 const Stage := preload("res://story/story_stage.gd")
 const Progress := preload("res://story/story_progress.gd")
@@ -26,7 +27,7 @@ var _node := -1
 var _entry := {} # the screen when the current scene began
 var _choices: Array = [] # [{id, option}] taken in the current scene
 var _history: Array = [] # [{scene, choices}] of the scenes before it
-var _flags := {} # the story's own variables; no ported scene sets one yet
+var _flags := {} # campaign-owned scalar state; use copy-on-write for runner and backlog marks
 var _model := Stage.new() # the screen with every cue finished
 
 
@@ -89,15 +90,17 @@ class Walk extends RefCounted:
 	var _language: String
 	var _load: Callable
 	var _installed: bool
-	var _branches: Array = [] # [scene, node, screen, distance, lines left]
+	var _tracks_choices: bool
+	var _branches: Array = [] # [scene, node, screen, distance, lines left, choices, history, flags]
 
-	func _init(language: String, loader: Callable, installed: bool) -> void:
+	func _init(language: String, loader: Callable, installed: bool, tracks_choices: bool) -> void:
 		_language = language
 		_load = loader
 		_installed = installed
+		_tracks_choices = tracks_choices
 
-	func add(scene: Dictionary, index: int, screen: Dictionary, distance: int, left: int) -> void:
-		_branches.append([scene, index, screen, distance, left])
+	func add(scene: Dictionary, index: int, screen: Dictionary, distance: int, left: int, choices: Array, history: Array, flags: Dictionary) -> void:
+		_branches.append([scene, index, screen, distance, left, choices, history, flags])
 
 	func next() -> Dictionary:
 		while not _branches.is_empty():
@@ -113,6 +116,9 @@ class Walk extends RefCounted:
 		model.restore(branch[2])
 		var distance: int = branch[3]
 		var left: int = branch[4]
+		var choices: Array = branch[5]
+		var history: Array = branch[6]
+		var flags: Dictionary = branch[7]
 		var cues: Array = []
 		var pictures: Array = []
 		var runner: GDScript = load("res://story/story_runner.gd")
@@ -122,8 +128,18 @@ class Walk extends RefCounted:
 				break
 			cues.append_array(node.cues)
 			runner._collect(model, node.cues, pictures)
+			if node.type == "set_state":
+				flags = runner._with_state(flags, node)
+				index = node.next
+				continue
+			if node.type == "if_state":
+				index = runner._state_edge(flags, node)
+				continue
 			if node.type == "pass":
 				index = node.next
+				continue
+			if node.type == "branch":
+				index = runner._branch_edge(node, choices, history)
 				continue
 			if node.type == "transfer":
 				if _installed and not Library.loaded(_language, node.scene):
@@ -132,6 +148,9 @@ class Walk extends RefCounted:
 				var following: Dictionary = _load.call(_language, node.scene)
 				if not following.get("ok", false):
 					break
+				if _tracks_choices:
+					history = history + [{"scene": scene.name, "choices": choices}]
+					choices = []
 				scene = following
 				index = scene.entry
 				continue
@@ -142,22 +161,25 @@ class Walk extends RefCounted:
 			pictures.append(model.picture())
 			if node.type == "choice":
 				var share := maxi(1, ceili((left - 1) / float(node.options.size())))
-				for option: Dictionary in node.options:
-					add(scene, option.next, model.state(), distance + 1, share)
+				for i in node.options.size():
+					add(scene, node.options[i].next, model.state(), distance + 1, share,
+						choices + [{"id": node.id, "option": i}] if _tracks_choices else choices, history, flags)
 			elif left > 1:
-				add(scene, node.next, model.state(), distance + 1, left - 1)
+				add(scene, node.next, model.state(), distance + 1, left - 1, choices, history, flags)
 			return {"distance": distance, "node": node, "cues": cues, "pictures": pictures}
 		return {}
 
 
 func walk(count: int) -> Walk:
-	var reading := Walk.new(language, _load, _installed)
+	var track_choices := not _installed or Campaigns.is_custom(scene_name())
+	var reading := Walk.new(language, _load, _installed, track_choices)
 	if _scene.is_empty():
 		return reading
 	var starts: Array = [_scene.entry if _node < 0 else _scene.nodes[_node].next] if choice.is_empty() \
 		else choice.options.map(func(option: Dictionary) -> int: return option.next)
-	for start: int in starts:
-		reading.add(_scene, start, _model.state(), 1, ceili(count / float(starts.size())))
+	for i in starts.size():
+		var choices := _choices if choice.is_empty() or not track_choices else _choices + [{"id": choice.id, "option": i}]
+		reading.add(_scene, starts[i], _model.state(), 1, ceili(count / float(starts.size())), choices, _history, _flags)
 	return reading
 
 
@@ -182,6 +204,50 @@ static func pictures_of(screen: Dictionary, cues: Array) -> Array:
 	return pictures
 
 
+## Values are immutable scalars. Keep the original dictionary unchanged for
+## earlier backlog marks, previewed alternatives and other lookahead branches.
+static func _with_state(flags: Dictionary, node: Dictionary) -> Dictionary:
+	if typeof(flags.get(node.key)) == typeof(node.value) and flags.get(node.key) == node.value:
+		return flags
+	var changed := flags.duplicate()
+	changed[node.key] = node.value
+	return changed
+
+
+static func _state_edge(flags: Dictionary, node: Dictionary) -> int:
+	var actual: Variant = flags.get(node.key)
+	return node.yes if typeof(actual) == typeof(node.value) and actual == node.value else node.no
+
+
+static func _same_state(expected: Dictionary, stored: Dictionary) -> bool:
+	if expected.size() != stored.size():
+		return false
+	for key: String in expected:
+		var value: Variant = stored.get(key)
+		if typeof(expected[key]) != typeof(value) or expected[key] != value:
+			return false
+	return true
+
+
+## Match the most recent answer, including a previous chapter or an earlier
+## visit to this chapter. An unanswered choice takes the false edge.
+static func _branch_edge(node: Dictionary, choices: Array, history: Array) -> int:
+	var answer := _latest_answer(node.choice_id, choices)
+	if answer < 0:
+		for i in range(history.size() - 1, -1, -1):
+			answer = _latest_answer(node.choice_id, history[i].choices)
+			if answer >= 0:
+				break
+	return node.yes if answer == node.option else node.no
+
+
+static func _latest_answer(id: String, choices: Array) -> int:
+	for i in range(choices.size() - 1, -1, -1):
+		if choices[i].id == id:
+			return choices[i].option
+	return -1
+
+
 ## Cue by cue, and all at once as well: cues that do not wait for each other show a change from the
 ## screen they started on, not from the one the cue before would have left.
 static func _collect(model: Stage, cues: Array, pictures: Array) -> void:
@@ -202,7 +268,7 @@ func choose(option: int) -> Dictionary:
 		return {}
 	var asked := choice
 	choice = {}
-	pending.append(_record(asked, option, _model.state(), _mark(_scene.name, _node, _entry, _choices, _history)))
+	pending.append(_record(asked, option, _model.state(), _mark(_scene.name, _node, _entry, _choices, _history, _flags)))
 	var step := _follow(asked.options[option].next, _choices + [{"id": asked.id, "option": option}], true)
 	if step.kind == "stop":
 		choice = asked
@@ -216,6 +282,7 @@ func _follow(index: int, choices: Array, commit: bool) -> Dictionary:
 	model.restore(_model.state())
 	var entry := _entry
 	var history := _history
+	var flags := _flags
 	var cues: Array = []
 	for step in STEP_LIMIT:
 		var node: Dictionary = scene.nodes[index]
@@ -224,8 +291,18 @@ func _follow(index: int, choices: Array, commit: bool) -> Dictionary:
 		cues.append_array(node.cues)
 		_apply(model, node.cues)
 		match str(node.type):
+			"set_state":
+				flags = _with_state(flags, node)
+				index = node.next
+				continue
+			"if_state":
+				index = _state_edge(flags, node)
+				continue
 			"pass":
 				index = node.next
+				continue
+			"branch":
+				index = _branch_edge(node, choices, history)
 				continue
 			"transfer":
 				var following: Dictionary = _load.call(language, node.scene)
@@ -246,12 +323,13 @@ func _follow(index: int, choices: Array, commit: bool) -> Dictionary:
 					_entry = entry
 					_choices = choices
 					_history = history
+					_flags = flags
 					_model = model
 				if node.type == "choice":
 					if commit:
 						choice = node
 					return {"kind": "choice", "choice": node, "cues": cues}
-				var line := _line(node, model.state(), _mark(scene.name, index, entry, choices, history))
+				var line := _line(node, model.state(), _mark(scene.name, index, entry, choices, history, flags))
 				if commit:
 					line["menus"] = pending
 					pending = []
@@ -271,8 +349,11 @@ static func _apply(model: Stage, cues: Array) -> void:
 	model.complete()
 
 
-static func _mark(scene: String, index: int, entry: Dictionary, choices: Array, history: Array) -> Dictionary:
-	return {"scene": scene, "node": index, "entry": entry, "choices": choices, "history": history}
+static func _mark(scene: String, index: int, entry: Dictionary, choices: Array, history: Array, flags: Dictionary) -> Dictionary:
+	var mark := {"scene": scene, "node": index, "entry": entry, "choices": choices, "history": history}
+	if not flags.is_empty():
+		mark["flags"] = flags
+	return mark
 
 
 static func _line(node: Dictionary, stage: Dictionary, mark: Dictionary) -> Dictionary:
@@ -321,6 +402,7 @@ func _return_to(mark: Dictionary, stage: Dictionary) -> bool:
 	_entry = mark.entry
 	_choices = mark.choices
 	_history = mark.history
+	_flags = mark.get("flags", {})
 	_model = Stage.new()
 	_model.restore(stage)
 	return true
@@ -329,21 +411,29 @@ func _return_to(mark: Dictionary, stage: Dictionary) -> bool:
 ## What a save holds. The screen and the backlog are worked out again from it.
 func snapshot(text_complete: bool) -> Dictionary:
 	var beat: String = choice.id if not choice.is_empty() else lines.back().id if not lines.is_empty() else ""
-	return {"version": SAVE_VERSION, "language": language, "scene": scene_name(), "beat": beat, "text_complete": text_complete,
+	var result := {"version": SAVE_VERSION, "language": language, "scene": scene_name(), "beat": beat, "text_complete": text_complete,
 		"flags": _flags.duplicate(true), "entry": _entry.duplicate(true), "choices": _choices.duplicate(true),
 		"history": _history.duplicate(true)}
+	if Campaigns.is_custom(scene_name()):
+		result["campaign"] = Campaigns.save_requirement(scene_name())
+	if language not in ["jp", "en"]:
+		result["mod_text_source"] = "jp"
+	return result
 
 
 ## Older saves can be missing the locale. Do not take a corrupt value as a script language.
 static func language_of(saved: Dictionary, fallback: String) -> String:
 	var code := str(saved.get("language", ""))
-	if code in ["jp", "en"]:
+	if code in ["jp", "en"] or (saved.get("mod_text_source") == "jp" and Campaigns.locales != null \
+			and Campaigns.locales.supports("story", code)):
 		return code
-	return "jp" if not opening_scene_of(saved).is_empty() else fallback
+	return "jp" if not opening_scene_of(saved).is_empty() or saved.get("mod_text_source") == "jp" else fallback
 
 
 ## Rebuilds the position a save describes, without playing anything. False leaves this runner as it was.
 func restore(saved: Dictionary) -> bool:
+	if not Campaigns.restore_error(saved).is_empty():
+		return false
 	var data := _normalized(saved)
 	if data.is_empty():
 		return false
@@ -352,6 +442,8 @@ func restore(saved: Dictionary) -> bool:
 	var screen := Stage.new().state()
 	for past: Dictionary in data.history:
 		if not rebuilt._replay(past.scene, screen, past.choices, ""):
+			if saved.has("campaign"):
+				return false
 			rebuilt.lines.clear()
 			rebuilt.pending = []
 			break
@@ -361,6 +453,10 @@ func restore(saved: Dictionary) -> bool:
 	var beat := Progress.localized_beat(data.beat, str(saved.get("language", "")), language)
 	if not rebuilt._replay(data.scene, data.entry, data.choices, beat):
 		return false
+	# A campaign's authored state is derived by replay, not blindly trusted
+	# from disk. An inconsistent snapshot cannot partially replace a live run.
+	if saved.has("campaign") and not _same_state(rebuilt._flags, data.flags):
+		return false
 	lines = rebuilt.lines
 	choice = rebuilt.choice
 	pending = rebuilt.pending
@@ -369,7 +465,7 @@ func restore(saved: Dictionary) -> bool:
 	_entry = rebuilt._entry
 	_choices = rebuilt._choices
 	_history = rebuilt._history
-	_flags = data.flags
+	_flags = rebuilt._flags if saved.has("campaign") else data.flags.duplicate(true)
 	_model = rebuilt._model
 	return true
 
@@ -395,11 +491,18 @@ func _replay(name: String, entry: Dictionary, choices: Array, target: String) ->
 		var arrived: bool = taken == choices.size() and not target.is_empty() \
 			and (node.get("id") == target or node.get("alias") == target)
 		match str(node.type):
+			"set_state":
+				_flags = _with_state(_flags, node)
+				index = node.next
+			"if_state":
+				index = _state_edge(_flags, node)
 			"pass":
 				index = node.next
+			"branch":
+				index = _branch_edge(node, _choices, _history)
 			"line":
 				_apply(_model, node.after)
-				var line := _line(node, _model.state(), _mark(name, index, entry, _choices, _history))
+				var line := _line(node, _model.state(), _mark(name, index, entry, _choices, _history, _flags))
 				line["menus"] = pending
 				pending = []
 				lines.append(line)
@@ -416,7 +519,7 @@ func _replay(name: String, entry: Dictionary, choices: Array, target: String) ->
 						or choices[taken].option >= node.options.size():
 					return false
 				pending.append(_record(node, choices[taken].option, _model.state(),
-					_mark(name, index, entry, _choices, _history)))
+					_mark(name, index, entry, _choices, _history, _flags)))
 				index = node.options[choices[taken].option].next
 				_choices = _choices + [choices[taken]]
 				taken += 1
@@ -475,10 +578,11 @@ static func _valid_choices(choices: Variant) -> bool:
 
 ## What SAVE/LOAD shows of where `runner` is: {id, text, speaker, character, stage, language}, or {}.
 static func card_of(runner: RefCounted) -> Dictionary:
-	if runner.lines.is_empty():
+	if runner.lines.is_empty() and runner.choice.is_empty():
 		return {}
-	var line: Dictionary = runner.lines.back()
-	var card := {"id": line.id, "text": line.text, "speaker": line.get("speaker", ""),
+	# A campaign may open on a choice before it has a dialogue line for the card.
+	var line: Dictionary = runner.choice if runner.lines.is_empty() else runner.lines.back()
+	var card := {"id": line.id, "text": line.get("text", ""), "speaker": line.get("speaker", ""),
 		"character": line.get("character", -1), "stage": runner.picture(), "language": runner.language}
 	if not runner.choice.is_empty(): # the original lists the options in place of a line
 		card.text = "".join(runner.choice.options.map(
@@ -516,14 +620,24 @@ static func is_described(save_language: String, saved: Dictionary) -> bool:
 ## The line a save shows (its text and screen), or {} when it cannot be resolved. IDs are the same in
 ## every language, so "" takes whichever can be read.
 static func describe(save_language: String, saved: Dictionary) -> Dictionary:
-	if saved.is_empty():
+	if saved.is_empty() or not Campaigns.restore_error(saved).is_empty():
 		return {}
 	if not opening_scene_of(saved).is_empty():
 		return opening_card(saved)
 	var key := save_language + var_to_str(saved)
+	if saved.has("campaign"):
+		var name := scene_of(saved)
+		if name.is_empty():
+			return {}
+		key += Campaigns.requirement(name).revision
+		if Campaigns.locales != null:
+			key += Campaigns.locales.story_revision(language_of(saved, save_language))
 	if Library.described.has(key):
 		return Library.described[key]
-	for candidate: String in ([save_language] if not save_language.is_empty() else ["en", "jp"]):
+	var options := [save_language] if not save_language.is_empty() else ["en", "jp"]
+	if saved.get("mod_text_source") == "jp":
+		options = [language_of(saved, "jp")]
+	for candidate: String in options:
 		var runner: RefCounted = (load("res://story/story_runner.gd") as GDScript).new(candidate)
 		if runner.restore(saved):
 			var line := card_of(runner)

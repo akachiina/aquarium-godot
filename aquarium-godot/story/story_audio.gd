@@ -33,6 +33,7 @@ var _fading_out := {} # channel -> tween
 var _music: AudioStreamPlayer
 var _music_rows: Array = []
 var _music_track := -1
+var _music_asset := ""
 var _music_base := 1.0 # the track's own level in bgm.dat
 var _music_percent := 100 # BGM音量: the script's level, moved by BGMFade
 var _music_tween: Tween
@@ -97,8 +98,15 @@ func prepare(nodes: Array) -> void:
 	for node: Dictionary in nodes:
 		var voice: String = node.get("voice", "")
 		if not voice.is_empty():
-			_keep(_voices, voice, _voices.get(voice) if _voices.has(voice)
-				else _load_stream("voice/%s.ogg" % voice.to_lower()), Limits.VOICES)
+			var clip: AudioStream = _voices.get(voice)
+			if clip == null and not _voices.has(voice):
+				if voice.begins_with("original:voice/"):
+					clip = Samples.load_original_voice(_root, voice)
+				elif voice.begins_with("res://mod_content/"):
+					clip = _script_sample(voice, true)
+				else:
+					clip = _load_stream("voice/%s.ogg" % voice.to_lower())
+			_keep(_voices, voice, clip, Limits.VOICES)
 		for cue: Dictionary in node.cues + node.get("after", []):
 			if cue.c == "sound":
 				_keep(_effects, cue.name, _effects.get(cue.name) if _effects.has(cue.name)
@@ -161,13 +169,15 @@ func play_loop(key: int, sound: String, target: int, initial: int, seconds: floa
 		_ramp_gain(_fades[key], player, initial, target, seconds, true)
 
 
-## Plays a track of bgm.dat, looping from its loop point; -1 stops the music.
+## Plays a stock track or an imported loop. A negative track without an asset stops music.
 ## BGMFadePlay supplies an initial level; ordinary state sync doesn't restart the current player.
-func set_music(track: int, start := -1, target := 100, seconds := 0.0) -> bool:
-	if track == _music_track and (track < 0 or (_music.playing and start < 0)):
+func set_music(track: int, start := -1, target := 100, seconds := 0.0, asset := "") -> bool:
+	var stopped := track < 0 and asset.is_empty()
+	if track == _music_track and asset == _music_asset and (stopped or (_music.playing and start < 0)):
 		return false
 	_music_track = track
-	if track < 0:
+	_music_asset = asset
+	if stopped:
 		_kill_music_tween()
 		if not _fading_out.has(MUSIC_CHANNEL):
 			_music.stop()
@@ -176,23 +186,32 @@ func set_music(track: int, start := -1, target := 100, seconds := 0.0) -> bool:
 	_kill_music_tween()
 	_music_percent = target
 	_music.stop()
-	if track >= _music_rows.size():
-		push_warning("Unknown music track %d" % track)
-		return false
-	var row: Array = _music_rows[track]
-	var stream := _load_stream("bgm/%s.ogg" % row[0])
-	if stream == null:
-		return false
-	stream.loop = true
-	# The table's third column reads as the loop point in samples; not verified by ear.
-	stream.loop_offset = float(row[2]) / stream.packet_sequence.sampling_rate
+	var stream: AudioStream
+	var source := asset
+	if not asset.is_empty():
+		stream = ResourceLoader.load(asset, "AudioStream") as AudioStream
+		if stream == null:
+			return false
+		_music_base = 1.0
+	else:
+		if track >= _music_rows.size():
+			push_warning("Unknown music track %d" % track)
+			return false
+		var row: Array = _music_rows[track]
+		stream = _load_stream("bgm/%s.ogg" % row[0])
+		if stream == null:
+			return false
+		stream.loop = true
+		# The table's third column reads as the loop point in samples; not verified by ear.
+		stream.loop_offset = float(row[2]) / stream.packet_sequence.sampling_rate
+		_music_base = float(row[3]) / 100.0
+		source = "bgm/%s.ogg" % row[0]
 	_music.stream = stream
-	_music_base = float(row[3]) / 100.0
 	var fade_in := start >= 0 and start != target and seconds > 0.0
 	_music.volume_linear = _music_base * float(start if fade_in else target) / 100.0
 	_music.play()
 	if FidelityTrace.enabled:
-		FidelityTrace.record("audio_submitted", "bgm/%s.ogg" % row[0],
+		FidelityTrace.record("audio_submitted", source,
 			{"bus": str(_music.bus), "gain": _music.volume_linear, "loop": true})
 	if fade_in:
 		_music_tween = create_tween()
@@ -242,6 +261,7 @@ func fade_out(channel: int, seconds: float) -> void:
 	_cancel_fades(channel)
 	if channel == MUSIC_CHANNEL:
 		_kill_music_tween()
+		_music_asset = ""
 		_music_track = -1 # A new BGM can start even if it has the same name as the one fading out.
 		if seconds <= 0.0:
 			player.stop()
@@ -322,7 +342,9 @@ func play_voice(voice: String, character := -1, level := -1) -> bool:
 	$Voice.volume_linear = _playing_voice_percent / 100.0 * clampf(own, 0.0, 100.0) / 100.0
 	$Voice.play()
 	if FidelityTrace.enabled:
-		FidelityTrace.record("audio_submitted", "voice/%s.ogg" % voice.to_lower(), {"bus": str($Voice.bus), "gain": $Voice.volume_linear})
+		var source := voice if voice.begins_with("res://mod_content/") or voice.begins_with("original:") \
+			else "voice/%s.ogg" % voice.to_lower()
+		FidelityTrace.record("audio_submitted", source, {"bus": str($Voice.bus), "gain": $Voice.volume_linear})
 	voice_started.emit($Voice)
 	return true
 
@@ -424,6 +446,8 @@ func _loop_player(key: int) -> AudioStreamPlayer:
 
 
 func _script_sample(name: String, voice := false) -> AudioStream:
+	if name.begins_with("res://mod_content/"):
+		return ResourceLoader.load(name, "AudioStream") as AudioStream
 	var stream := Samples.load_sample(_root, name, voice)
 	if stream == null:
 		push_warning("Missing story sample: " + name)

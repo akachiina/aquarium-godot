@@ -6,6 +6,7 @@ extends RefCounted
 ## A CG flag is the row of visual.dat (806 of them),
 ## a BGM flag the row of bgm.dat (18), an event flag the row of event.dat (46).
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const Table := preload("res://config/button_table.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
 const ImageSource := preload("res://presentation/image_source.gd")
@@ -52,7 +53,7 @@ func _read(root: String, lang: String) -> bool:
 		var index := int(row[1])
 		if index < 0 or index >= bgm.rows.size():
 			return false
-		tracks.append({"bgm": index, "file": str(bgm.rows[index][0]), "title": str(bgm.rows[index][1]),
+		tracks.append({"bgm": index, "file": str(bgm.rows[index][0]), "title": UiLocale.text("music.track.%d.title" % index, str(bgm.rows[index][1])),
 			"loop": int(bgm.rows[index][2]), "volume": int(bgm.rows[index][3])})
 	return _read_events(event_table.rows, root)
 
@@ -101,7 +102,7 @@ func _read_events(rows: Array, root: String) -> bool:
 			status = Resolution.SUBSTITUTED
 		if script.is_empty():
 			status = Resolution.MISSING
-		events.append({"index": index, "title": str(rows[index][EVENT_TITLE_COLUMN]),
+		events.append({"index": index, "title": UiLocale.text("gallery.event.%d.title" % index, str(rows[index][EVENT_TITLE_COLUMN])),
 			"type": int(rows[index][EVENT_TYPE_COLUMN]), "script": script, "status": status, "named": named})
 	return true
 

@@ -213,7 +213,7 @@ func _layout(rows: Array) -> void:
 				lines.append({"text": "【%s】" % row.speaker, "ink": ink, "x": TEXT_X})
 			var text := str(row.text)
 			var hang := Dialogue.advance_of(Dialogue.indent_of(text)) if text.begins_with("「") else 0
-			var wrapped := Dialogue.wrap_lines(text)
+			var wrapped := Dialogue.wrap_lines(text, 1.0, Dialogue.DIALOGUE_WIDTH, row.get("localized_wrap", false))
 			for index in wrapped.size():
 				lines.append({"text": wrapped[index], "ink": ink, "x": TEXT_X + (hang if index > 0 else 0)})
 		entry["height"] = lines.size() * LINE_STEP + PADDING
@@ -358,7 +358,7 @@ func _process(_delta: float) -> void:
 			description = _rows[FIRST_ROW + index][6]
 			owner = index
 			bounds = Rect2(rect.position * scale_factor, rect.size * scale_factor)
-	_help.present(description, bounds, size, owner)
+	_help.present(description, bounds, size, owner, PcHelp.row_key(FIRST_ROW + owner))
 
 
 func _draw() -> void:

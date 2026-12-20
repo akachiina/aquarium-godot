@@ -1,6 +1,8 @@
 extends Control
 ## Shared command palette; each tab supplies its own original assignment positions.
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
+
 signal hover_description(text: String, bounds: Rect2)
 signal operation_feedback(sound: String)
 
@@ -111,15 +113,15 @@ func _ready() -> void:
 		tile.setup(_layout.atlases.command, ORIGIN + Vector2(row[0], row[1]), command, false)
 		tile.enabled = _can_pick(command)
 		tile.middle_clicked.connect(_capture_command.bind(command))
-		tile.mouse_entered.connect(_describe_tile.bind(tile, str(row[6])))
+		tile.mouse_entered.connect(_describe_tile.bind(tile, str(row[6]), command))
 		tile.mouse_exited.connect(_describe_tile.bind(tile, ""))
 		_palette.add_child(tile)
 	refresh()
 
 
-func _describe_tile(tile: Tile, description: String) -> void:
+func _describe_tile(tile: Tile, description: String, command := 0) -> void:
 	if _drag_preview == null:
-		hover_description.emit(description, tile.get_global_rect())
+		hover_description.emit(command_help(command, description), tile.get_global_rect())
 
 
 func _notification(what: int) -> void:
@@ -144,7 +146,7 @@ func _notification(what: int) -> void:
 			tile.muted_during_drag = tile.command != int(drag.command)
 			if tile.command == int(drag.command):
 				var row: Array = _layout.rows[386 if tile.command == 28 else 329 + tile.command]
-				hover_description.emit(str(row[6]), tile.get_global_rect())
+				hover_description.emit(command_help(int(tile.command), str(row[6])), tile.get_global_rect())
 	elif what == NOTIFICATION_DRAG_END and _drag_preview != null:
 		_drag_preview.hide()
 		_drag_preview.queue_free()
@@ -255,3 +257,7 @@ func _input(event: InputEvent) -> void:
 		_assign(_capture, null, index)
 		_capture = -1
 		get_viewport().set_input_as_handled()
+
+## The original shared command numbers are identical across device pages and locales.
+static func command_help(command: int, source: String) -> String:
+	return UiLocale.text("config.assignment.help.%d" % command, source) if command > 0 and not source.is_empty() else source

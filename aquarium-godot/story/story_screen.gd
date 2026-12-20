@@ -34,6 +34,7 @@ const StoryPanels := preload("res://story/story_panels.gd")
 const SaveCards := preload("res://story/story_save_cards.gd")
 const MenuAssets := preload("res://story/save_menu_assets.gd")
 const Saves := preload("res://story/story_saves.gd")
+const ModUiLocale := preload("res://presentation/ui_locale.gd")
 const UiFont := preload("res://presentation/ui_font.gd")
 const AssignmentPanel := preload("res://config/assignment_panel.gd")
 const Progress := preload("res://story/story_progress.gd")
@@ -58,6 +59,7 @@ var _asset_root := ""
 var _ui_language := ""
 var _save_cards: SaveCards
 var _font: Font
+var story_locale_font: Font
 var _bgm_name: BgmName
 var _bgm_menu_open := false
 var _message_icons: MessageIcons
@@ -69,6 +71,8 @@ var _runner: Runner
 var _upcoming := {} # what the next advance would bring
 ## What the player has read and unlocked, shared by every screen and kept apart from the saves.
 var progress := Progress.new()
+var isolated_progress := false
+var mod_event := Callable()
 ## Where a new story begins: the opening, or the additional episode.
 var first_scene := Library.FIRST_SCENE
 ## Null keeps the pre-existing behavior for saves without a native checkpoint history.
@@ -183,6 +187,9 @@ func setup(assets: Assets, settings: Settings, language: String, saves: Saves, u
 	var inks := Table.new().load_table(assets.root.path_join("config/fontcolor.dat"))
 	if not inks.ok or inks.rows.size() < 6:
 		return false
+	if story_locale_font != null:
+		_dialogue.locale_font = story_locale_font
+		_dialogue.locale_base = UiFont.stock_font(assets.root)
 	_dialogue.setup(_font, inks.rows, settings, self, _line)
 	# An @t mark follows the line's own voice only (FUN_00686470 compares the playing voice with the line's).
 	_dialogue.voice_clock = func() -> int:
@@ -715,6 +722,14 @@ func card() -> Dictionary:
 	return Runner.card_of(_runner)
 
 
+## A value snapshot, never give a mod a handle to the running StoryRunner.
+func mod_story_context() -> Dictionary:
+	if _runner == null:
+		return {"scene": first_scene, "locale": ""}
+	var current := _runner.scene_name()
+	return {"scene": current if not current.is_empty() else first_scene, "locale": _runner.language}
+
+
 func restore(saved: Dictionary, info := "") -> bool:
 	var language := Runner.language_of(saved, _ui_language)
 	if language == _runner.language:
@@ -734,6 +749,8 @@ func restore(saved: Dictionary, info := "") -> bool:
 	if not _speed_mode.is_empty():
 		_set_speed_mode("")
 	_show_current(saved.text_complete, true, info)
+	if mod_event.is_valid():
+		mod_event.call_deferred("restore", {"scene": _runner.scene_name(), "beat": str(saved.beat), "locale": _runner.language})
 	return true
 
 
@@ -1046,6 +1063,9 @@ func _show_speed_bar() -> void:
 
 ## Plays the way to the runner's new line. Skipping shows the final screen instead.
 func _present(step: Dictionary) -> void:
+	if mod_event.is_valid() and step.kind in ["line", "choice"]:
+		var record: Dictionary = step.get(step.kind, {})
+		mod_event.call_deferred(step.kind, {"scene": _runner.scene_name(), "beat": str(record.get("id", "")), "locale": _runner.language})
 	if FidelityTrace.enabled:
 		var beat := str(step.get("line", step.get("choice", {})).get("id", "title"))
 		FidelityTrace.context(_runner.language + "/" + beat)
@@ -1258,7 +1278,7 @@ func _refresh_stage(settled_loops := false) -> void:
 	if started >= 0:
 		PerfCapture.current.span(&"view_refresh_call", Time.get_ticks_usec() - started)
 	$Audio.set_loops(_stage.loops, _stage.loop_levels, settled_loops)
-	if $Audio.set_music(_stage.music, -1, _stage.music_volume) and not settled_loops:
+	if $Audio.set_music(_stage.music, -1, _stage.music_volume, 0.0, _stage.music_asset) and not settled_loops:
 		_present_bgm_name(_stage.music, not _bgm_menu_open)
 	$Audio.set_music_volume(_stage.music_volume)
 	$Audio.voice_percent = _stage.voice_volume
@@ -1486,7 +1506,7 @@ func _request_previous() -> void:
 
 
 func _no_previous() -> void:
-	_show_failure("Cannot go back any further." if _ui_language == "en" else "これ以上戻れません")
+	_show_failure(ModUiLocale.text("story.no_previous", "Cannot go back any further." if _ui_language == "en" else "これ以上戻れません"))
 
 
 func _panel_failure(key: String, slot: int) -> void:
@@ -1913,3 +1933,7 @@ func _load_font(root: String) -> bool:
 		return false
 	_font = font
 	return true
+
+func _exit_tree() -> void:
+	if isolated_progress:
+		progress.flush()

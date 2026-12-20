@@ -1,6 +1,7 @@
 extends RefCounted
 ## Scenes ready to play: the generated graph joined with the installed script's strings.
 
+const Campaigns := preload("res://mods/mod_campaigns.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
 const Reader := preload("res://story/nexas_script_reader.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
@@ -17,6 +18,7 @@ static var last_error := ""
 ## Saved positions already worked out (see story_runner.gd); emptied with the scenes.
 static var described := {}
 static var _scenes := {}
+static var _verified_variants := {}
 static var _pending := {} # scenes being read on a worker: key -> {task, result}
 static var _style_lock := Mutex.new()
 static var _styles: Array = []
@@ -26,6 +28,7 @@ static var _styles_root := ""
 static func invalidate_cache() -> void:
 	finish_prefetches()
 	_scenes.clear()
+	_verified_variants.clear()
 	described.clear()
 	_style_lock.lock()
 	_styles_root = ""
@@ -35,7 +38,39 @@ static func invalidate_cache() -> void:
 
 ## {ok, name, entry, nodes} or {ok: false, error}. Lines carry their text, options their label.
 static func scene(language: String, name: String) -> Dictionary:
-	language = _normal(language)
+	if Campaigns.is_composition(name):
+		var need := Campaigns.requirement(name)
+		if need.is_empty():
+			return {"ok": false, "error": "The required story composition is unavailable."}
+		var key: String = _key(language, name) + "|" + need.revision
+		if not _scenes.has(key):
+			var composed := Campaigns.composed_scene(language, name, read)
+			if not composed.ok:
+				last_error = composed.error
+				return composed
+			_keep(key, composed)
+		return _scenes[key]
+	if Campaigns.is_branch(name):
+		var requirement := Campaigns.requirement(name)
+		var stamp: String = _key(language, requirement.id) + "|" + requirement.revision
+		var branch_key: String = stamp + "|" + name
+		if not _scenes.has(branch_key):
+			var base := func(chapter: String): return scene(language, chapter)
+			if not _verified_variants.has(stamp):
+				var verified := Campaigns.verify_variant(name, base)
+				if not verified.ok:
+					last_error = verified.error
+					return verified
+				_verified_variants[stamp] = true
+			var branch := Campaigns.branch_scene(name, base)
+			if not branch.ok:
+				last_error = branch.error
+				return branch
+			_keep(branch_key, branch)
+		return _scenes[branch_key]
+	if Campaigns.is_custom(name):
+		return Campaigns.scene(name, language)
+	language = _story_locale(language)
 	var key := _key(language, name)
 	if _pending.has(key):
 		_take(key)
@@ -52,18 +87,26 @@ static func scene(language: String, name: String) -> Dictionary:
 
 ## Reads a scene without keeping it. Workers share only the immutable font style table.
 static func read(language: String, name: String) -> Dictionary:
-	return _read(_normal(language), name)
+	if Campaigns.is_composition(name):
+		return Campaigns.composed_scene(language, name, read)
+	if Campaigns.is_branch(name):
+		return Campaigns.branch_scene(name, func(chapter: String): return _read(_story_locale(language), chapter))
+	if Campaigns.is_custom(name):
+		return Campaigns.scene(name, language)
+	return _read(_story_locale(language), name)
 
 
 ## Takes a scene read elsewhere with read().
 static func adopt(language: String, loaded: Dictionary) -> void:
 	if loaded.get("ok", false):
-		_keep(_key(_normal(language), loaded.name), loaded)
+		_keep(_key(_story_locale(language), loaded.name), loaded)
 
 
 ## Reads a scene on a worker, so that reaching it does not wait.
 static func prefetch(language: String, name: String) -> void:
-	language = _normal(language)
+	if Campaigns.is_custom(name):
+		return
+	language = _story_locale(language)
 	var key := _key(language, name)
 	if _scenes.has(key) or _pending.has(key):
 		return
@@ -74,7 +117,9 @@ static func prefetch(language: String, name: String) -> void:
 
 ## Whether a scene is there to be had without reading it.
 static func loaded(language: String, name: String) -> bool:
-	var key := _key(_normal(language), name)
+	if Campaigns.is_custom(name):
+		return true
+	var key := _key(_story_locale(language), name)
 	if _pending.has(key) and WorkerThreadPool.is_task_completed(_pending[key].task):
 		_take(key)
 	return _scenes.has(key)
@@ -103,6 +148,10 @@ static func _keep(key: String, scene_read: Dictionary) -> void:
 		_scenes.erase(_scenes.keys()[0])
 
 
+static func _story_locale(language: String) -> String:
+	return language if Campaigns.locales != null and Campaigns.locales.supports("story", language) else _normal(language)
+
+
 static func _normal(language: String) -> String:
 	return "en" if language == "en" else "jp"
 
@@ -125,10 +174,12 @@ static func pictures(loaded: Dictionary) -> Array:
 
 
 static func _read(language: String, name: String) -> Dictionary:
-	var imported: Dictionary = Importer.ensure(game_root, language, name)
+	var translate := Campaigns.locales != null and Campaigns.locales.supports("story", language)
+	var source := "jp" if translate else language
+	var imported: Dictionary = Importer.ensure(game_root, source, name)
 	if not imported.ok:
 		return imported
-	var path := Localized.script(game_root, language, name)
+	var path := Localized.script(game_root, source, name)
 	var parsed := Reader.new().read_text_table(FileAccess.get_file_as_bytes(path))
 	if not parsed.get("ok", false):
 		return {"ok": false, "error": "%s: %s" % [path, parsed.get("error", "invalid script")]}
@@ -137,13 +188,17 @@ static func _read(language: String, name: String) -> Dictionary:
 	# nodes directly instead of duplicating the complete graph and all of its cue arrays.
 	var nodes: Array = imported.manifest.nodes
 	var marks := InlineMarks.new()
-	var mismatch := {"ok": false, "error": "%s does not match %s" % [Importer.manifest_path(language, name), path]}
+	var mismatch := {"ok": false, "error": "%s does not match %s" % [Importer.manifest_path(source, name), path]}
 	for node: Dictionary in nodes:
 		if node.type == "choice":
-			for option: Dictionary in node.options:
+			for option_index in node.options.size():
+				var option: Dictionary = node.options[option_index]
 				if option.text_index >= strings.size():
 					return mismatch
 				option["text"] = strings[option.text_index]
+				if translate:
+					option.text = Campaigns.locales.resolve_story(language, name,
+						"%s.%d" % [str(node.id).get_slice(":", 1), option_index + 1], option.text)
 		if node.type != "line":
 			continue
 		if node.text_index >= strings.size() or node.speaker_index >= strings.size():
@@ -164,7 +219,45 @@ static func _read(language: String, name: String) -> Dictionary:
 			node.blocked.append("text markup")
 		node.merge(line)
 		node["speaker"] = strings[node.speaker_index]
+		if translate:
+			var ordinal := str(node.id).get_slice(":", 1)
+			var translated := Campaigns.locales.resolve_story(language, name, ordinal, line.text)
+			var layout := Campaigns.locales.resolve_story(language, name, ordinal + ".layout", "")
+			apply_translated_line(node, line, translated, layout, marks)
+			node.speaker = Campaigns.locales.resolve_speaker(language, name, ordinal, node.speaker)
 	return {"ok": true, "name": name, "entry": imported.manifest.entry, "nodes": nodes}
+
+
+## Layout relocates only native pauses and voice markers to translated
+## glyph offsets. It cannot add commands, change voice times or alter
+## pacing inherited from the original graph. Plain overlays still work.
+static func apply_translated_line(node: Dictionary, original: Dictionary, translated: String,
+		layout: String, marks: InlineMarks = null) -> bool:
+	if translated != original.text:
+		node.text = translated
+		node["localized_wrap"] = true
+		node.stops = []
+		node.ruby = []
+		node.voice_marks = []
+	if layout.is_empty() or VOICE_MARK in layout:
+		return false
+	if marks == null:
+		marks = InlineMarks.new()
+	var unmarked := marks.time.sub(layout, "", true).replace("@n", "").replace("@p", "")
+	if "@" in unmarked:
+		return false
+	var mapped := _markup(layout, marks)
+	if marks.layout_space.sub(mapped.text.strip_edges(), " ", true) != marks.layout_space.sub(translated.strip_edges(), " ", true) \
+			or mapped.stops.size() != original.stops.size() \
+			or mapped.voice_marks.size() != original.voice_marks.size():
+		return false
+	for i in mapped.voice_marks.size():
+		if mapped.voice_marks[i].ms != original.voice_marks[i].ms:
+			return false
+	node.text = mapped.text
+	node.stops = mapped.stops
+	node.voice_marks = mapped.voice_marks
+	return true
 
 
 ## The font styles of system.dat (fields 840-1103: 24 rows of width, height, glyph spacing, line spacing,
@@ -200,6 +293,7 @@ class InlineMarks:
 	var ruby := RegEx.create_from_string("@r([^@]+)@([^@]*)@")
 	var size := RegEx.create_from_string("@s[0-9]{4}")
 	var unknown := RegEx.create_from_string("@[A-Za-z]")
+	var layout_space := RegEx.create_from_string("\\s+")
 
 
 ## The script's inline marks: @n new line, @p pause for a click, @k held line, @sWWHH glyph cell (36x40 is

@@ -2,6 +2,8 @@ extends RefCounted
 ## IDs used by the scenes. Their files are supplied by the local installation.
 
 const ImageSource := preload("res://presentation/image_source.gd")
+## These BONUS UI sheets live with gallery visuals rather than the UI PAC.
+const UI_VISUALS := ["visual/visual_cgmode.png", "visual/visual_musicmode.png"]
 const PATHS := {
 	"boot.publisher": "visual/visual_eg.png",
 	"boot.voice": "system/02068.ogg",
@@ -103,6 +105,14 @@ static func decode_interface(filename: String) -> Image:
 	image.fix_alpha_edges()
 	image.blit_rect_mask(original, original, Rect2i(Vector2i.ZERO, image.get_size()), Vector2i.ZERO)
 	return image
+
+
+## Boot-time mod replacements invalidate both forms used by menu callers.
+static func invalidate_image(filename: String) -> void:
+	var key := _key(filename)
+	if _decoding.has(key):
+		_take(key)
+	_ui.erase(key)
 
 
 ## Waits for the decoding under way and drops every picture not named in `kept`.

@@ -238,7 +238,7 @@ func _make_button(atlas: Pages, row: Array, origin: Vector2, row_index: int, act
 	button.mouse_filter = Control.MOUSE_FILTER_PASS # wheel and right click still reach the screen
 	button.pressed.connect(action)
 	button.mouse_entered.connect(_ui.cue.bind("cursor"))
-	_help.attach(button, str(row[6]), _settings)
+	_help.attach(button, str(row[6]), _settings, PcHelp.row_key(row_index))
 	return button
 
 

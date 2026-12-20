@@ -3,6 +3,7 @@ extends RefCounted
 ## read by hand (no editor import) so a script run and a fresh clone see the same texts. A text with no
 ## Japanese falls back to its English, and the layout test fails on any such text it knows about.
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const FILE := "res://installation/i18n/installer.po"
 const LEGAL := "res://installation/legal.json"
 
@@ -19,13 +20,22 @@ func _init(code := "en") -> void:
 
 ## "jp" shows the Japanese text; anything else the msgid.
 func t(msgid: String) -> String:
-	return _table.get(msgid, msgid) if language == "jp" else msgid
+	var original: String = _table.get(msgid, msgid) if language == "jp" else msgid
+	return UiLocale.template("installer." + msgid, original)
 
 
 ## {title, caption}: the text in the current language and the same in the other, for headings.
 func pair(msgid: String) -> Array:
 	var jp: String = _table.get(msgid, msgid)
-	return [jp, msgid] if language == "jp" else [msgid, jp]
+	return [t(msgid), msgid] if language == "jp" else [t(msgid), jp]
+
+
+## The Japanese layout has a small secondary caption. Keep it independently
+## addressable instead of drawing the same translation twice.
+func heading_forms(msgid: String) -> Array[String]:
+	if language == "jp":
+		return [UiLocale.text("installer.caption." + msgid, msgid), t(msgid)]
+	return [t(msgid), str(_table.get(msgid, msgid))]
 
 
 func legal() -> Dictionary:

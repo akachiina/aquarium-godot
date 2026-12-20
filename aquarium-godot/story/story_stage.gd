@@ -35,6 +35,7 @@ var flash := 0.0 # white cover of Flash (0xE9): rises to its intensity and falls
 var loops := {} # channel -> sample name
 var loop_levels := {} # channel -> non-default script target in percent
 var music := -1
+var music_asset := "" # mounted mod music; stock bgm.dat tracks use the integer above
 ## The music's level in percent and the voices' (the engine variables BGM音量 and ボイス音量): the first goes back to
 ## 100 with each track, the second stays until the script sets it.
 var music_volume := 100
@@ -227,6 +228,8 @@ func state() -> Dictionary:
 		kept["expression_portraits"] = expression_portraits.duplicate()
 	if portraits_hidden:
 		kept["portraits_hidden"] = true
+	if not music_asset.is_empty():
+		kept["music_asset"] = music_asset
 	if music_volume != 100:
 		kept["music_volume"] = music_volume # left out at the default, so recorded states keep their shape
 	if not loop_levels.is_empty():
@@ -264,6 +267,7 @@ func restore(saved: Dictionary) -> void:
 	loops = saved.loops.duplicate()
 	loop_levels = saved.get("loop_levels", {}).duplicate()
 	music = saved.music
+	music_asset = saved.get("music_asset", "")
 	music_volume = saved.get("music_volume", 100)
 	voice_volume = saved.get("voice_volume", 100)
 	ended = saved.ended
@@ -705,7 +709,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			layers[id] = _new_layer("movie", cue.x, cue.y)
 			for field: String in ["name", "media", "frames", "w", "h", "scale"]:
 				layers[id][field] = cue[field]
-			for field: String in ["full", "volume", "color"]: # a full-screen video with sound (PlayMovie)
+			for field: String in ["full", "volume", "color", "poster"]: # optional movie presentation fields
 				if cue.has(field):
 					layers[id][field] = cue[field]
 			_movie_ages[id] = 0.0 if audible else float(cue.frames)
@@ -728,6 +732,9 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			layers[id] = _new_layer("object", cue.x, cue.y)
 			layers[id]["name"] = cue.name
 			layers[id]["mask"] = cue.mask # a picture whose alpha shows the plane through it, drawn by nobody
+			if cue.get("packed_texture", false):
+				layers[id]["packed_texture"] = true
+				layers[id]["behind_sprites"] = cue.behind_sprites
 		"wait_fade":
 			if layers.has(id) and _fading(id):
 				_awaited_fade = id
@@ -833,16 +840,19 @@ func _run(cue: Dictionary, audible: bool) -> void:
 		"music":
 			var fade_play := cue.has("from")
 			# An explicit play level does not replace the same track at a nonzero level.
-			if (not fade_play and not cue.has("volume")) or music != int(cue.track) or music_volume == 0:
+			if (not fade_play and not cue.has("volume")) or music != int(cue.track) or music_asset != cue.get("music_asset", "") or music_volume == 0:
 				music = cue.track
+				music_asset = cue.get("music_asset", "")
 				music_volume = int(cue.get("volume", 100))
 				_music_left = 0.0
 				if audible and fade_play:
 					music_fade_play_requested.emit(music, int(cue.from), music_volume, length / 60.0)
 		"music_stop":
-			if audible and length > 0 and music >= 0:
+			var has_music := music >= 0 or not music_asset.is_empty()
+			if audible and length > 0 and has_music:
 				fade_out_requested.emit(MUSIC_CHANNEL, length / 60.0)
-			_music_left = float(length) if music >= 0 else 0.0
+			_music_left = float(length) if has_music else 0.0
+			music_asset = ""
 			music = -1
 		"end":
 			ended = true

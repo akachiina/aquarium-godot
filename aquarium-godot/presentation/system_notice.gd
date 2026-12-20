@@ -95,9 +95,17 @@ func _sync_visibility() -> void:
 	set_process(visible)
 
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
+
+
 ## The two original interface catalogues are kept in memory. The story script's selected language
 ## does not affect these system messages.
-static func text_for(root: String, language: String, key: String) -> String:
+static func text_for(root: String, language: String, key: String, fallback := "") -> String:
+	var source := _original_text(root, language, key)
+	return UiLocale.template(key, fallback if source.is_empty() else source)
+
+
+static func _original_text(root: String, language: String, key: String) -> String:
 	var locale := "english" if language == "en" else "japanese"
 	var path := root.path_join("language/nexas_%s.lngt" % locale)
 	if not _catalogues.has(path):
@@ -115,9 +123,7 @@ static func text_for(root: String, language: String, key: String) -> String:
 
 func present_key(key: String, values: Array = [], failed := false, fallback := "", persistent := false) -> void:
 	var language := str(_settings.value("ui_language", "jp")) if _settings != null else "jp"
-	var text := text_for(_root, language, key)
-	if text.is_empty():
-		text = fallback
+	var text := text_for(_root, language, key, fallback)
 	present(text if values.is_empty() or text.is_empty() else text % values, failed, -1, persistent)
 
 

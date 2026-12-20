@@ -7,6 +7,7 @@ extends RefCounted
 const NmvReader := preload("res://presentation/nmv_reader.gd")
 const MoviePlayer := preload("res://presentation/movie.gd")
 const KEEP_FRAMES := 10
+const THEORA_START_WINDOW := 6.0 # Native playback cannot catch up with an earlier model age.
 # A seek at the end of a reordered WMV can yield only the decoder's black preroll picture.
 # Decode a short tail to *completion*, not a guessed frame before the end.
 const TERMINAL_PREROLL_MS := 1000
@@ -32,6 +33,8 @@ func texture(canvas: Node, layer: Dictionary, slot := 0) -> Texture2D:
 	if old.has(slot):
 		return old[slot]
 	var name: String = layer.name
+	if layer.media == "theora":
+		return _native_texture(canvas, layer, slot)
 	if _failed.has(name):
 		return null
 	var age := float(layer.get("age", 0.0))
@@ -87,9 +90,19 @@ func snapshot(source: CanvasItem, outgoing: CanvasItem, layers: Dictionary) -> v
 		var key := "%d:%d:%s" % [source.get_instance_id(), slot, layer.name]
 		if _views.has(key):
 			var player: Control = _views[key].player
-			var image: Image = player.snapshot() if is_instance_valid(player) and player.texture() != null else null
+			var image: Image
+			if layer.media == "theora":
+				var texture := _native_frame(player as VideoStreamPlayer)
+				if texture != null:
+					image = texture.get_image()
+			elif is_instance_valid(player) and player.texture() != null:
+				image = player.snapshot()
 			if image != null and not image.is_empty():
 				stills[slot] = ImageTexture.create_from_image(image)
+		if layer.media == "theora" and not stills.has(slot):
+			var poster := _native_poster(layer)
+			if poster != null:
+				stills[slot] = poster
 	if stills.is_empty():
 		_snapshots.erase(outgoing.get_instance_id())
 	else:
@@ -104,6 +117,9 @@ func prune(canvas: Node = null, layers: Dictionary = {}) -> void:
 		if canvas != null and view.get("canvas") == canvas.get_instance_id():
 			var layer: Dictionary = layers.get(view.slot, {})
 			if layer.get("kind") != "movie" or layer.get("name") != view.name:
+				_close(key)
+				continue
+			if layer.get("media") == "theora" and float(layer.get("age", 0.0)) >= float(layer.frames):
 				_close(key)
 				continue
 		if now - int(view.used) > KEEP_FRAMES:
@@ -131,6 +147,59 @@ func memory_bytes() -> int:
 
 func open_count() -> int:
 	return _views.size()
+
+
+## Native Theora has no supported seek. A late first draw, a skip, or a
+## restored layer displays its authored poster rather than restarting audio.
+func _native_texture(canvas: Node, layer: Dictionary, slot: int) -> Texture2D:
+	var age := float(layer.get("age", 0.0))
+	var key := "%d:%d:%s" % [canvas.get_instance_id(), slot, layer.name]
+	var view: Variant = _views.get(key)
+	if view != null and (age >= float(layer.frames) or age < float(view.age)):
+		_close(key)
+		view = null
+	if not _failed.has(layer.name) and view == null and age < float(layer.frames) and age <= THEORA_START_WINDOW:
+		var stream := ResourceLoader.load(layer.name, "VideoStreamTheora") as VideoStreamTheora
+		if stream != null:
+			var player := VideoStreamPlayer.new()
+			player.stream = stream
+			player.expand = true
+			player.hide() # Only the stage draws the exposed texture.
+			player.volume_db = linear_to_db(maxf(float(layer.get("volume", 100)) / 100.0, 0.0001))
+			_start_native.call_deferred(canvas, player)
+			view = {"player": player, "canvas": canvas.get_instance_id(), "slot": slot, "name": layer.name}
+			_views[key] = view
+		else:
+			_failed[layer.name] = true
+	if view != null:
+		view.used = Engine.get_frames_drawn()
+		view.age = age
+		var frame := _native_frame(view.player)
+		if frame != null:
+			return frame
+	return _native_poster(layer)
+
+
+func _native_poster(layer: Dictionary) -> Texture2D:
+	var poster_path := str(layer.get("poster", ""))
+	return ResourceLoader.load(poster_path, "Texture2D") as Texture2D if not poster_path.is_empty() else null
+
+
+func _start_native(canvas: Node, player: VideoStreamPlayer) -> void:
+	if not is_instance_valid(player) or player.is_queued_for_deletion():
+		return
+	if not is_instance_valid(canvas) or not canvas.is_inside_tree():
+		player.free()
+		return
+	canvas.add_child(player)
+	player.play()
+
+
+func _native_frame(player: VideoStreamPlayer) -> Texture2D:
+	if not is_instance_valid(player) or not player.is_inside_tree() or player.get_stream_position() <= 0.0:
+		return null
+	var frame := player.get_video_texture()
+	return frame if frame != null and frame.get_width() > 0 and frame.get_height() > 0 else null
 
 
 func _open(canvas: Node, layer: Dictionary) -> Variant:

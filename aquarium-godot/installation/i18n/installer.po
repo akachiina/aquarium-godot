@@ -1,6 +1,6 @@
 # Installer texts. msgid is the English text (what English shows); msgstr is the Japanese.
 # tests/installer_layout.gd checks that every id used has a Japanese text and that the fonts cover both.
-# Words the original menus keep in English in both languages are not here: INSTALL MENU, EXIT, YES, NO, SKIP.
+# Some stock captions are identical in JP and EN; mods can replace them independently.
 msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -148,3 +148,15 @@ msgstr "インストールを開始できませんでした。"
 
 msgid "VLC could not be loaded. Use a build that includes VLC."
 msgstr "VLC が使えません。VLC つきの AQUARIUM Godot で起動してください。"
+
+msgid "INSTALL MENU"
+msgstr "INSTALL MENU"
+
+msgid "EXIT"
+msgstr "EXIT"
+
+msgid "YES"
+msgstr "YES"
+
+msgid "NO"
+msgstr "NO"

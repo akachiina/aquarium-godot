@@ -720,7 +720,7 @@ func _update_feedback(delta: float) -> void:
 		var bounds := _control_bounds(_button.y) if control else _quick.bounds(_button.y, _quick_origin())
 		var row: int = CONTROL_ROWS[_button.y] if control else 80 + _button.y
 		var scale := size / SCREEN
-		_help.present(_rows[row][6], Rect2(bounds.position * scale, bounds.size * scale), size, row)
+		_help.present(_rows[row][6], Rect2(bounds.position * scale, bounds.size * scale), size, row, PcHelp.row_key(row))
 	else:
 		_help.hide()
 	_glow_feedback.advance(delta, _button.x != PanelButton.NONE)

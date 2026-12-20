@@ -25,6 +25,8 @@ var _notice: String:
 var _prelude_ticks := 0
 var _prelude_until_usec := 0
 var _options_shown := false
+var extra_languages: Array[Dictionary] = []
+var _codes := []
 
 
 func _init() -> void:
@@ -66,7 +68,15 @@ func _open_options() -> void:
 	_options_shown = true
 	_choice.name = "OpeningLanguageChoice"
 	_choice.entered.connect(_entered)
-	_choice.ask(Localized.OPENING_LABELS, [], WIDTH, _entrance_speed)
+	var labels := Localized.OPENING_LABELS.duplicate()
+	_codes = Localized.OPENING_CODES.duplicate()
+	for extra: Dictionary in extra_languages:
+		var caption: String = extra.name
+		while Choice.layout([caption])[0].size.x > 1500.0:
+			caption = caption.left(-2).trim_suffix("…") + "…"
+		labels.append(caption)
+		_codes.append(extra.locale)
+	_choice.ask(labels, [], WIDTH if extra_languages.is_empty() else 600.0, _entrance_speed)
 	options_opened.emit()
 
 
@@ -118,7 +128,10 @@ func _input(event: InputEvent) -> void:
 			_cursor.play()
 		return
 	if event.is_action_pressed("ui_down") or event.is_action_pressed("ui_up"):
-		var next := int(event.is_action_pressed("ui_down"))
+		var down := event.is_action_pressed("ui_down")
+		var next := int(down)
+		if not extra_languages.is_empty():
+			next = clampi(previous + (1 if down else -1), 0, _codes.size() - 1)
 		_choice.light(next)
 		if next != previous:
 			_cursor.play()
@@ -132,11 +145,11 @@ func _input(event: InputEvent) -> void:
 
 
 func _select(option: int) -> void:
-	if option < 0:
+	if option < 0 or option >= _codes.size():
 		return
 	set_process_input(false)
 	_choice.light(option)
 	_confirm.play()
 	if _confirm.playing:
 		await _confirm.finished
-	selected.emit(Localized.OPENING_CODES[option])
+	selected.emit(_codes[option])

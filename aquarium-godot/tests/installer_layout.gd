@@ -52,7 +52,9 @@ func _texts() -> void:
 		_check(Strings.new(code).legal_lines().size() == 3, "three legal lines in " + code)
 	_check(Strings.new("jp").t("INSTALL") != "INSTALL", "Japanese differs from English")
 	_check(Strings.new("en").t("INSTALL") == "INSTALL", "English is the msgid")
-	_check(not Strings.table().has("INSTALL MENU"), "the title stays English in both languages, as CONFIG")
+	for code in ["en", "jp"]:
+		for caption in ["INSTALL MENU", "EXIT", "YES", "NO"]:
+			_check(Strings.new(code).t(caption) == caption, "stock caption in " + code + ": " + caption)
 	# the welcome option must not hint at what it shows (Style Guide: no names, no routes)
 	var option: String = Strings.new("en").t("Show a welcome scene while installing") + Strings.table()["Show a welcome scene while installing"]
 	for word in ["Aqua", "Marine", "Fubuki", "route", "random", "あくあ", "マリン", "フブキ", "ルート"]:

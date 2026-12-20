@@ -86,7 +86,7 @@ func _check_slots() -> void:
 	check(saves.suspend(made[7]) and saves.has_suspend() and saves.suspended().get("beat", "") == made[7].beat,
 		"A suspended position is read back")
 	check(saves.has_suspend(), "Reading the suspended position does not delete it")
-	saves.clear_suspend()
+	saves.clear_suspend(made[7])
 	check(not saves.has_suspend(), "The suspended position is deleted once it is loaded")
 	# a catalogue written before the Quicksave tab existed still opens
 	var reopened := Saves.new(directory)

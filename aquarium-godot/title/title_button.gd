@@ -11,6 +11,7 @@ var _pages: Pages
 var _normal: int
 var _highlight: int
 var _bounds: Rect2
+var _menu_offset := Vector2.ZERO
 var _hover_alpha := 0.0
 var _hover_animation: Tween
 var _selected := false
@@ -43,13 +44,26 @@ func _ready() -> void:
 	set_process(false)
 
 
+func authored_bounds() -> Rect2:
+	return _bounds
+
+
+## A different slot translates the whole sprite, not the atlas crop. The
+## optional height cap keeps hit areas disjoint in the denser MOD layout.
+func set_menu_slot(y: float, hit_height := -1.0) -> void:
+	var next := Vector2(0, y - _bounds.position.y)
+	position += next - _menu_offset
+	_menu_offset = next
+	size = Vector2(_bounds.size.x, minf(_bounds.size.y, hit_height) if hit_height >= 0.0 else _bounds.size.y)
+
+
 func set_entry_tick(time: float) -> void:
 	# 30 frames at 60 Hz. The original fades linearly while the slide
 	# advances by 30, 29, …, 1 units over those same frames.
 	var tick := clampi(floori(time), 0, 30)
 	var distance := tick * (61 - tick) * 0.5
 	var x := -100 + int(100.0 * distance / 465.0)
-	position = _bounds.position + Vector2(x, 0)
+	position = _bounds.position + _menu_offset + Vector2(x, 0)
 	modulate.a = floorf(tick * 256.0 / 30.0) / 256.0
 
 

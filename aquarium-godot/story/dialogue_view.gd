@@ -8,6 +8,7 @@ extends RefCounted
 ## scenes that change the speaker's name over the same picture.
 
 const NarrationGlyphs := preload("res://story/narration_glyphs.gd")
+const UiFont := preload("res://presentation/ui_font.gd")
 const StoryFont := preload("res://presentation/story_font.gd")
 const SequentialFade := preload("res://presentation/sequential_fade.gd")
 
@@ -26,6 +27,8 @@ const TEXT_LINE_HEIGHT := 58.0
 const NAME_FADE_TICKS := 12
 
 var font: Font
+var locale_font: Font
+var locale_base: FontFile
 var glyphs: NarrationGlyphs
 var segment := 0 # part of the line between two pauses
 var reveal_ticks := 0.0
@@ -77,7 +80,10 @@ func _on_text_style_changed(key: String, _value: Variant) -> void:
 
 
 func _update_face() -> void:
-	var face := StoryFont.resolve_for(font as FontFile, StoryFont.requested_family(_settings))
+	var base := locale_base if locale_base != null else font as FontFile
+	var face := StoryFont.resolve_for(base, StoryFont.requested_family(_settings))
+	if locale_font != null:
+		face = UiFont.extend(face, locale_font)
 	glyphs.set_face(face)
 	_ruby_glyphs.set_face(face)
 
@@ -269,16 +275,20 @@ static func indent_of(text: String) -> String:
 ## wherever it is (in a word, or before a space, which then opens the next line), except where Japanese
 ## punctuation forbids it (_breaks_early). FUN_00682cd0 / FUN_006833b0.
 func rendered_lines() -> Array[String]:
-	if not line().get("stage", {}).get("window", false):
+	var scale_x := float(line().get("glyph_scale", Vector2.ONE).x)
+	var has_window: bool = line().get("stage", {}).get("window", false)
+	if line().get("localized_wrap", false):
+		return wrap_lines(current_text(), scale_x, DIALOGUE_WIDTH if has_window else SCREEN.x - 240.0, true)
+	if not has_window:
 		var whole: Array[String] = []
 		whole.assign(current_text().split("\n"))
 		return whole
-	return wrap_lines(current_text(), float(line().get("glyph_scale", Vector2.ONE).x))
+	return wrap_lines(current_text(), scale_x)
 
 
 ## `text` broken into the window's lines, for glyph cells `scale_x` times the normal width. The backlog
 ## breaks its entries the same way.
-static func wrap_lines(text: String, scale_x := 1.0, width := DIALOGUE_WIDTH) -> Array[String]:
+static func wrap_lines(text: String, scale_x := 1.0, width := DIALOGUE_WIDTH, words := false) -> Array[String]:
 	var lines: Array[String] = []
 	var hang := indent_of(text)
 	for paragraph: String in text.split("\n"):
@@ -287,12 +297,20 @@ static func wrap_lines(text: String, scale_x := 1.0, width := DIALOGUE_WIDTH) ->
 			var room := width - (0 if lines.is_empty() or hang.is_empty() else advance_of(hang, scale_x))
 			var index := start
 			var used := 0
+			var separator := -1
 			while index < paragraph.length():
 				var advance := advance_of(paragraph[index], scale_x)
 				if index > start and (used + advance > room or _breaks_early(paragraph, index, room - used - advance, scale_x)):
 					break
+				if words and paragraph[index] == " " and index > start:
+					separator = index + 1
 				used += advance
 				index += 1
+			if words and index < paragraph.length():
+				if paragraph[index] == " ":
+					index += 1
+				elif separator > start:
+					index = separator
 			lines.append(paragraph.substr(start, index - start))
 			start = index
 			if start >= paragraph.length():

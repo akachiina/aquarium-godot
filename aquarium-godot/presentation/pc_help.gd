@@ -1,6 +1,7 @@
 extends Label
 ## Original help chip and screen-edge placement, shared by CONFIG and story buttons.
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 const Settings := preload("res://config/settings.gd")
 const Motion := preload("res://presentation/bar_motion.gd")
@@ -39,7 +40,15 @@ func setup(root: String, face: Font, settings: Settings = null) -> void:
 	set_process(false)
 
 
-func present(description: String, bounds: Rect2, available: Vector2, owner: Variant = null) -> void:
+func present(description: String, bounds: Rect2, available: Vector2, owner: Variant = null, key := "") -> void:
+	if description.is_empty():
+		hide()
+		set_process(false)
+		return
+	# Prefer the original button-table row across screens and languages;
+	# keep source-key packs authored with earlier APIs compatible.
+	var legacy := UiLocale.text("help.source." + description.strip_edges(), description)
+	description = UiLocale.text(key, legacy) if not key.is_empty() else legacy
 	if description.is_empty():
 		hide()
 		set_process(false)
@@ -82,8 +91,11 @@ func _apply_entrance(age: int) -> void:
 
 ## Shows `description` over `control` while the pointer is on it, as CONFIG's buttons do, when tooltips are on.
 ## The chip sits among the control's siblings, in the coordinates of its parent.
-func attach(control: Control, description: String, settings: Settings) -> void:
+static func row_key(row: int) -> String:
+	return "aquarium.native.config.help.%d" % row
+
+func attach(control: Control, description: String, settings: Settings, key := "") -> void:
 	control.mouse_entered.connect(func() -> void:
 		if enabled(settings):
-			present(description, control.get_global_rect(), (get_parent() as Control).size, control.get_instance_id()))
+			present(description, control.get_global_rect(), (get_parent() as Control).size, control.get_instance_id(), key))
 	control.mouse_exited.connect(func() -> void: present("", Rect2(), Vector2.ZERO))

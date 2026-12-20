@@ -102,7 +102,7 @@ func needs(picture: Dictionary) -> Array:
 			_need_view(wanted, layer.row, layer.get("warm", false))
 		elif layer.kind == "spm":
 			_collect_sheets(layer, sheets)
-		elif layer.kind == "object":
+		elif layer.kind == "object" and not layer.get("packed_texture", false):
 			wanted.append(_object_image(layer.name))
 	for plane: Dictionary in picture.get("planes", {}).values():
 		wanted.append_array(needs(plane))
@@ -198,13 +198,13 @@ func draw_picture(canvas: CanvasItem, picture: Dictionary, destination: Rect2, o
 	# Picture layers, then the standing sprites, then the effects (the emotion marks) over them.
 	var stands: Dictionary = picture.get("stands", {})
 	ids.sort_custom(func(a: int, b: int) -> bool:
-		var effect_a: bool = picture.layers[a].kind != "cg"
-		var effect_b: bool = picture.layers[b].kind != "cg"
+		var effect_a: bool = not _below_stands(picture.layers[a])
+		var effect_b: bool = not _below_stands(picture.layers[b])
 		return effect_b if effect_a != effect_b else a < b)
 	var stands_drawn := stands.is_empty()
 	for id: int in ids:
 		var layer: Dictionary = picture.layers[id]
-		if not stands_drawn and layer.kind != "cg":
+		if not stands_drawn and not _below_stands(layer):
 			_draw_stands(canvas, stands, base, screen_offset + world_offset(picture), opacity)
 			stands_drawn = true
 		var offset: Vector2 = Vector2(layer.x, layer.y) + offsets.get(id, Vector2.ZERO) + screen_offset
@@ -224,7 +224,7 @@ func draw_picture(canvas: CanvasItem, picture: Dictionary, destination: Rect2, o
 			continue
 		if layer.kind == "object":
 			if not layer.mask: # a mask is drawn by nobody: the plane view shows its plane through it
-				var texture := _fetch(_object_image(layer.name), canvas)
+				var texture := _object_texture(layer, canvas)
 				if texture != null:
 					# A picture is flipped about its own middle, so it stays where it was.
 					var size := texture.get_size() * scale.abs()
@@ -271,6 +271,23 @@ func draw_picture(canvas: CanvasItem, picture: Dictionary, destination: Rect2, o
 		canvas.draw_rect(Rect2(Vector2.ZERO, SCREEN), Color(Color.WHITE, minf(glare, 1.0) * opacity))
 	canvas.draw_set_transform_matrix(outer)
 	_movies.prune(canvas, picture.layers)
+
+
+static func _below_stands(layer: Dictionary) -> bool:
+	return layer.kind == "cg" or layer.get("behind_sprites", false)
+
+
+func _object_texture(layer: Dictionary, canvas: CanvasItem) -> Texture2D:
+	if not layer.get("packed_texture", false):
+		return _fetch(_object_image(layer.name), canvas)
+	# Imported textures are Godot resources, not decoded original PNGs.
+	# Keep exactly what the canvas uses; release with other stage textures.
+	var texture := ResourceLoader.get_cached_ref(layer.name) as Texture2D
+	if texture == null:
+		texture = ResourceLoader.load(layer.name, "Texture2D") as Texture2D
+	if texture != null:
+		_hold(texture, canvas)
+	return texture
 
 
 ## The picture file of a plane's mask object (alpha is what shows), or null.
@@ -522,12 +539,16 @@ func _fetch(need: Array, canvas: CanvasItem) -> Texture2D:
 	if FidelityTrace.enabled:
 		FidelityTrace.record("texture_ready" if texture != null else "texture_unavailable", str(need[0]), {}, true)
 	if texture != null:
-		var id := canvas.get_instance_id()
-		var frame := Engine.get_process_frames()
-		if not _held.has(id) or _held[id].frame != frame:
-			_held[id] = {"frame": frame, "textures": []}
-		_held[id].textures.append(texture)
+		_hold(texture, canvas)
 	return texture
+
+
+func _hold(texture: Texture2D, canvas: CanvasItem) -> void:
+	var id := canvas.get_instance_id()
+	var frame := Engine.get_process_frames()
+	if not _held.has(id) or _held[id].frame != frame:
+		_held[id] = {"frame": frame, "textures": []}
+	_held[id].textures.append(texture)
 
 
 ## A sprite sheet's pages and pieces; its pictures come from the cache when it is drawn.

@@ -406,7 +406,7 @@ func _process(delta: float) -> void:
 	if confirmation_visible():
 		_help.hide()
 	else:
-		_help.present(description, help_bounds, size, help_owner)
+		_help.present(description, help_bounds, size, help_owner, PcHelp.row_key(help_owner))
 
 
 func handle_event(event: InputEvent) -> void:

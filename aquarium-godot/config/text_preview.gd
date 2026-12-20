@@ -1,6 +1,7 @@
 extends Label
 ## Live sample for preferences whose normal consumer is in the novel.
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const Settings := preload("res://config/settings.gd")
 const Table := preload("res://config/button_table.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
@@ -36,14 +37,15 @@ func setup(settings: Settings, root: String) -> void:
 	_fallback_font = get_theme_font("font")
 	var data := Table.new().load_table(Localized.table(root,
 		str(settings.value("ui_language")), "configsamplemessage.dat"))
+	_samples.clear()
+	_game_message = ""
 	if data.ok and not data.rows.is_empty():
 		var row: Array = data.rows[0]
 		_game_message = str(row[1]) if row.size() > 1 else ""
-		_samples.clear()
 		for column in range(2, mini(row.size(), 7)):
 			var message := str(row[column]).strip_edges()
 			if not message.is_empty():
-				_samples.append(message)
+				_samples.append(UiLocale.text("config.sample.text.%d" % (column - 1), message))
 	var font_data := Table.new().load_table(root.path_join("config/fontresource.dat"))
 	_original_font = StoryFont.resolve(root, "")
 	_resolved_font = _original_font
@@ -96,7 +98,7 @@ func sample_font() -> Font:
 
 
 func sample_text() -> String:
-	return _game_message
+	return UiLocale.text("config.sample.game", _game_message) if not _game_message.is_empty() else ""
 
 
 func preview() -> void:
@@ -142,6 +144,8 @@ func _begin_message() -> void:
 
 
 func _process(delta: float) -> void:
+	if not _shown or _samples.is_empty():
+		return
 	var previous := _ticks
 	_ticks += delta * 60.0
 	if _ticks >= _reveal_end + _hold_ticks:

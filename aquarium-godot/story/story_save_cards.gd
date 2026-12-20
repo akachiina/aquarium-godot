@@ -3,6 +3,7 @@ extends RefCounted
 
 const Notice := preload("res://presentation/system_notice.gd")
 const Table := preload("res://config/button_table.gd")
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
 const Runner := preload("res://story/story_runner.gd")
 const Library := preload("res://story/story_library.gd")
@@ -99,7 +100,10 @@ func set_visuals(visuals: Visuals) -> void:
 
 ## The title the original prints over a card: the event's name in the language's event.dat (column 1) for the
 ## script the saved line belongs to. Scripts with no event row (the hubs, the extra episodes) have none.
-func _title_of(line_id: String) -> String:
+func _title_of(line_id: String, scene := "") -> String:
+	var campaign_title := Runner.Campaigns.title_for_scene(scene)
+	if not campaign_title.is_empty():
+		return UiLocale.text(str(Runner.Campaigns.requirement(scene).id) + ".title", campaign_title)
 	var script := line_id.get_slice(":", 0).to_lower()
 	if not _titles.has(_language):
 		var titles := {}
@@ -110,7 +114,7 @@ func _title_of(line_id: String) -> String:
 				if not titles.has(key): # the first row of a script names it
 					titles[key] = str(row[1])
 		_titles[_language] = titles
-	return str(_titles[_language].get(script, ""))
+	return UiLocale.text("save.chapter." + script.trim_suffix("_en"), str(_titles[_language].get(script, "")))
 
 
 func comment_text(slot: int) -> String:
@@ -162,7 +166,7 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		return
 	if line.is_empty():
 		_atlas.draw_page(canvas, _atlas.first_page(37), thumbnail.position, opacity)
-		var empty := "<<  NO DATA  >>" if edge else "<<   N O  D A T A   >>"
+		var empty := UiLocale.text("save.empty", "<<  NO DATA  >>" if edge else "<<   N O  D A T A   >>")
 		_label(canvas, position + (Vector2(300, 70) if edge else Vector2(333, 80)), empty, 24, Color("#fff074"), opacity)
 		var locked := bool(entry.get("locked", false))
 		var note := "Middle-click to %s save data." % ("unlock" if locked else "lock")
@@ -176,6 +180,9 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 			note = ("Left-click to save\nRight-click to load\n" if _language == "en" else "左クリックでセーブ\n右クリックでロード\n") + note
 		elif _language == "en":
 			note = "*Middle-click\nto %s save data." % ("unlock" if locked else "lock")
+		if slot < Saves.AUTO_FIRST:
+			var context := "sidebar" if edge else "card"
+			note = UiLocale.text("save.help.%s.%s" % [context, "unlock" if locked else "lock"], note)
 		var note_position := position + (Vector2(286, 108) if edge else Vector2(297, 130))
 		if not edge and _language == "en":
 			for part in note.split("\n"):
@@ -189,7 +196,7 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 			HORIZONTAL_ALIGNMENT_CENTER, 333, 24, 4, Color(Color("#21e8fa"), opacity))
 		return
 	_picture(canvas, line.stage, thumbnail, opacity, outer)
-	var title := _title_of(str(line.id))
+	var title := _title_of(str(line.id), Runner.scene_of(entry.get("snapshot", {})))
 	if not title.is_empty():
 		_label(canvas, position + (Vector2(7, 29) if edge else Vector2(32, 29)), title, 24, Color("#fa85a9"), opacity)
 	var excerpt := str(line.text).replace("\n", " ").strip_edges()

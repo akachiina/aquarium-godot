@@ -49,7 +49,7 @@ func setup(root: String, language: String, rows: Array, help: PcHelp, settings: 
 		button.mouse_entered.connect(ui.cue.bind("cursor"))
 		button.pressed.connect(ui.cue.bind("select"))
 		button.pressed.connect(actions[index])
-		help.attach(button, str(row[6]), settings)
+		help.attach(button, str(row[6]), settings, PcHelp.row_key(LOCK_ROW + index))
 		_buttons.append(button)
 		add_child(button)
 	var row: Array = rows[SLIDER_ROW]
@@ -60,7 +60,7 @@ func setup(root: String, language: String, rows: Array, help: PcHelp, settings: 
 		if changed:
 			_settings.set_value("cg_slideshow_speed", speed()))
 	_slider.focus_mode = Control.FOCUS_NONE
-	help.attach(_slider, str(row[6]), settings)
+	help.attach(_slider, str(row[6]), settings, PcHelp.row_key(SLIDER_ROW))
 	add_child(_slider)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	reset()

@@ -2,6 +2,7 @@ extends RefCounted
 ## The native Previous command keeps the last three non-quick checkpoints.
 ## Ordinary saves carry stable targets, not mutable runner snapshots.
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const Library := preload("res://story/story_library.gd")
 const SAVE_KEY := "back_v1"
 const LIMIT := 3
@@ -21,7 +22,7 @@ static func answer_opening(records: Array, scene: String, language: String) -> A
 	var before := [entry(scene, "jp")] if records.is_empty() else records
 	var result := push(before, {"kind": "opening", "scene": scene})
 	# English is a new script, whose AddBackStatus records its start before any line.
-	return push(result, entry(scene, language)) if language == "en" else result
+	return push(result, entry(scene, language)) if language != "jp" else result
 
 
 ## A missing/malformed history never invalidates the narrative position in an older save.
@@ -36,10 +37,14 @@ static func from_save(saved: Dictionary) -> Variant:
 		var scene: String = target.scene
 		match target.get("kind"):
 			"entry":
-				if scene not in [Library.FIRST_SCENE, Library.EXTRA_SCENE] \
-						or target.get("language") not in ["jp", "en"]:
+				if scene not in [Library.FIRST_SCENE, Library.EXTRA_SCENE] or not target.get("language") is String:
 					return null
-				result.append(entry(scene, target.language))
+				var language: String = target.language
+				if Library._story_locale(language) != language:
+					if saved.get("mod_text_source") != "jp" or Library.Campaigns.Locales.normalize(language).is_empty():
+						return null
+					language = "jp"
+				result.append(entry(scene, language))
 			"opening":
 				if scene not in [Library.FIRST_SCENE, Library.EXTRA_SCENE]:
 					return null
@@ -55,4 +60,4 @@ static func from_save(saved: Dictionary) -> Variant:
 
 
 static func previous_message(language: String) -> String:
-	return "Returned to the previous choice." if language == "en" else "前の選択肢に戻りました"
+	return UiLocale.text("story.returned_previous_choice", "Returned to the previous choice." if language == "en" else "前の選択肢に戻りました")

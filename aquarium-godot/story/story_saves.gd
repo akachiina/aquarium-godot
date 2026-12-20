@@ -111,13 +111,36 @@ func stored(slot: int) -> Dictionary:
 	return _slots.get(slot, {}).duplicate(true)
 
 
+## Read-only index for the STORY tab. Do not replay the narrative or copy
+## snapshots to draw the picker. The selected slot is checked by peek() on load.
+func campaign_slots() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for slot: int in _slots:
+		var entry: Dictionary = _slots[slot]
+		var snapshot: Dictionary = entry.get("snapshot", {})
+		var stamp: Variant = snapshot.get("campaign")
+		if not stamp is Dictionary or not stamp.get("id") is String or stamp.id.is_empty():
+			continue
+		result.append({"id": stamp.id, "slot": slot, "label": slot_label(slot),
+			"saved_at": entry.saved_at, "date": entry.get("saved_local", ""),
+			"reason": Runner.Campaigns.restore_error(snapshot)})
+	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return a.saved_at > b.saved_at if a.saved_at != b.saved_at else a.slot < b.slot)
+	return result
+
+
 ## Known slot protection for the panel, without replaying a snapshot during drawing.
 func manual_write_protected(slot: int) -> bool:
-	return slot < 1 or slot > SLOT_COUNT or bool(_slots.get(slot, {}).get("locked", false))
+	var entry: Dictionary = _slots.get(slot, {})
+	return slot < 1 or slot > SLOT_COUNT or bool(entry.get("locked", false)) \
+		or not Runner.Campaigns.restore_error(entry.get("snapshot", {})).is_empty()
 
 
 ## An entry whose beat cannot be resolved reads as locked, so nothing overwrites it.
 func peek(slot: int) -> Dictionary:
+	var problem := Runner.Campaigns.restore_error(_slots.get(slot, {}).get("snapshot", {}))
+	if not problem.is_empty():
+		return {"locked": true, "unresolved": true, "reason": problem}
 	if _unresolved(slot):
 		return {"locked": true, "unresolved": true}
 	return _slots.get(slot, {}).duplicate(true)
@@ -125,8 +148,11 @@ func peek(slot: int) -> Dictionary:
 
 func _unresolved(slot: int) -> bool:
 	var entry: Dictionary = _slots.get(slot, {})
-	return entry.has("snapshot") and not cards.knows(entry.snapshot) \
-		and Runner.describe("", entry.snapshot).is_empty()
+	if not entry.has("snapshot"):
+		return false
+	if not Runner.Campaigns.restore_error(entry.snapshot).is_empty():
+		return true
+	return not cards.knows(entry.snapshot) and Runner.describe("", entry.snapshot).is_empty()
 
 
 ## A write selects one slot, a move carries the marker, and deleting it leaves no NEW.
@@ -159,7 +185,7 @@ func _raw_marker() -> int:
 ## `card` is what the screen being saved shows; with it the story need not be replayed to know that
 ## the save resolves.
 func write(slot: int, snapshot: Dictionary, card := {}) -> bool:
-	if slot < 1 or slot > SLOT_COUNT or snapshot.is_empty() \
+	if slot < 1 or slot > SLOT_COUNT or snapshot.is_empty() or not Runner.Campaigns.restore_error(snapshot).is_empty() \
 			or (card.is_empty() and Runner.describe("", snapshot).is_empty()) \
 			or bool(peek(slot).get("locked", false)):
 		return false
@@ -208,7 +234,7 @@ static func _entry_for(snapshot: Dictionary) -> Dictionary:
 
 func _push(first: int, count: int, entry: Dictionary, card: Dictionary) -> bool:
 	var snapshot: Dictionary = entry.snapshot
-	if _unreadable or snapshot.is_empty() \
+	if _unreadable or snapshot.is_empty() or not Runner.Campaigns.restore_error(snapshot).is_empty() \
 			or (card.is_empty() and not cards.knows(snapshot) and Runner.describe("", snapshot).is_empty()):
 		return false
 	var open := range(first, first + count).filter(
@@ -231,7 +257,12 @@ func _push(first: int, count: int, entry: Dictionary, card: Dictionary) -> bool:
 
 ## Suspend: the position the game resumes from at its next start. It is taken, and deleted, by the load.
 func suspend(snapshot: Dictionary) -> bool:
-	return not snapshot.is_empty() and _replace_record(SUSPEND_FILE, snapshot)
+	if snapshot.is_empty() or Runner.scene_of(snapshot).is_empty() or not Runner.Campaigns.restore_error(snapshot).is_empty():
+		return false
+	# A damaged or unknown record reads as {} too. Only an absent file is an empty slot.
+	if has_suspend() and not suspend_error(suspended()).is_empty():
+		return false
+	return _replace_record(SUSPEND_FILE, snapshot)
 
 
 func has_suspend() -> bool:
@@ -248,9 +279,35 @@ func suspended() -> Dictionary:
 	return snapshot if snapshot is Dictionary else {}
 
 
-## "This save data is deleted after loading the game."
-func clear_suspend() -> void:
-	DirAccess.remove_absolute(_directory.path_join(SUSPEND_FILE))
+## A missing file is handled before this call; an unreadable file is not an empty slot.
+func suspend_error(snapshot: Dictionary) -> String:
+	var reason := Runner.Campaigns.restore_error(snapshot)
+	if not reason.is_empty():
+		return reason
+	return "Could not resume the suspended game. Its data was kept." if Runner.describe("", snapshot).is_empty() else ""
+
+
+## Suspend takes precedence over Autoload even when its requirements are missing.
+func startup_entry(autoload: bool) -> Dictionary:
+	if has_suspend():
+		var snapshot := suspended()
+		var reason := suspend_error(snapshot)
+		return {"snapshot": snapshot, "suspend": true} if reason.is_empty() else {"reason": reason}
+	if autoload:
+		var slot := newest_slot()
+		var entry := peek(slot)
+		if entry.has("reason"):
+			return {"reason": entry.reason}
+		if entry.has("snapshot"):
+			return {"snapshot": entry.snapshot, "slot": slot}
+	return {}
+
+
+## A late completion must not delete a different suspend written since this one was opened.
+func clear_suspend(resumed: Dictionary) -> bool:
+	if resumed.is_empty() or not Runner.Campaigns.restore_error(resumed).is_empty() or suspended() != resumed:
+		return false
+	return DirAccess.remove_absolute(_directory.path_join(SUSPEND_FILE)) == OK
 
 
 func toggle_lock(slot: int) -> void:

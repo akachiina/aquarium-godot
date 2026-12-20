@@ -5,6 +5,7 @@ extends RefCounted
 ## the same. Keep the files marked "Keep File" in the importer so exports also contain those bytes.
 ## Everything is cached until release(), which the installer calls when it leaves.
 
+const ImageSource := preload("res://presentation/image_source.gd")
 const DIR := "res://installation/original_art/"
 const FONTS := "res://installation/fonts/"
 
@@ -25,9 +26,13 @@ static func available() -> bool:
 static func texture(name: String) -> ImageTexture:
 	if not _textures.has(name):
 		var path := DIR + name + ".png"
-		var image := Image.new() # from bytes: no editor import needed, and no "will not work on export" warning
-		var loaded := image.load_png_from_buffer(FileAccess.get_file_as_bytes(path)) if FileAccess.file_exists(path) else ERR_FILE_NOT_FOUND
-		_textures[name] = ImageTexture.create_from_image(image) if loaded == OK else null
+		var image: Image = ImageSource.skin(path)
+		if image == null:
+			# Read the stock bytes directly so a fresh clone needs no editor import.
+			var stock := Image.new()
+			if FileAccess.file_exists(path) and stock.load_png_from_buffer(FileAccess.get_file_as_bytes(path)) == OK:
+				image = stock
+		_textures[name] = ImageTexture.create_from_image(image) if image != null else null
 	return _textures[name]
 
 
@@ -68,6 +73,10 @@ static func font(file: String) -> FontFile:
 		font.generate_mipmaps = true
 		_fonts[file] = font
 	return _fonts[file]
+
+
+static func invalidate_texture(name: String) -> void:
+	_textures.erase(name)
 
 
 static func release() -> void:

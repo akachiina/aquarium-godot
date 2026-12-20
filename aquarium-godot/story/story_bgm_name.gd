@@ -1,4 +1,5 @@
 extends Control
+const UiLocale := preload("res://presentation/ui_locale.gd")
 ## The musical note and localized BGM name use the original's separate text windows.
 
 const Table := preload("res://config/button_table.gd")
@@ -150,7 +151,7 @@ func _draw() -> void:
 func draw_name(canvas: CanvasItem, track: int, step: int, frames: int, age: int, entering := false) -> void:
 	if not _has_title(track):
 		return
-	var title := _titles[track]
+	var title := track_name(track, _titles[track])
 	var width := 0
 	for character: String in title:
 		width += _advance(character.unicode_at(0))
@@ -166,3 +167,7 @@ func draw_name(canvas: CanvasItem, track: int, step: int, frames: int, age: int,
 		if codepoint != 32:
 			_glyphs.draw(canvas, codepoint, Vector2(x, y), 1.0, _ink)
 		x += _advance(codepoint)
+
+## The BGM table row is the same integer used to start playback.
+static func track_name(track: int, source: String) -> String:
+	return UiLocale.text("music.track.%d.title" % track, source) if not source.is_empty() else source

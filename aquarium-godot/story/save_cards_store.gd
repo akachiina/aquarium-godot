@@ -45,7 +45,7 @@ func get_card(snapshot: Dictionary, language: String) -> Dictionary:
 
 ## Whether any language has a card of this save: then it is known to resolve.
 func knows(snapshot: Dictionary) -> bool:
-	return not get_card(snapshot, "jp").is_empty() or not get_card(snapshot, "en").is_empty()
+	return not get_card(snapshot, Runner.language_of(snapshot, "jp")).is_empty() or not get_card(snapshot, "jp").is_empty() or not get_card(snapshot, "en").is_empty()
 
 
 ## Whether this save was found not to resolve.
@@ -106,7 +106,7 @@ func forget() -> void:
 func keep(snapshots: Array) -> void:
 	var wanted := {}
 	for snapshot: Dictionary in snapshots:
-		for language: String in ["jp", "en"]:
+		for language: String in ["jp", "en", Runner.language_of(snapshot, "jp")]:
 			wanted[_key(snapshot, language)] = true
 	for key: String in _cards.keys():
 		if not wanted.has(key):
@@ -171,10 +171,18 @@ func _flush() -> void:
 ## from other data is not believed, so that a save which stopped resolving stays protected.
 func _stamp(snapshot: Dictionary, language: String) -> String:
 	var name := Runner.scene_of(snapshot)
+	var translated := ""
+	if Library.Campaigns.locales != null:
+		translated = Library.Campaigns.locales.story_revision(language)
+	if Library.Campaigns.is_custom(name):
+		var requirement := Library.Campaigns.requirement(name)
+		if requirement.is_empty() or not Library.Campaigns.restore_error(snapshot).is_empty():
+			return ""
+		return "campaign:%d:%s:%s" % [GraphData.VERSION, requirement.revision, translated]
 	var key := "%s/%s/%s" % [Library.game_root, _normal(language), name]
 	if not _stamps.has(key):
-		var path := Localized.script(Library.game_root, _normal(language), name)
-		_stamps[key] = "%d:%d" % [GraphData.VERSION, FileAccess.get_modified_time(path)] \
+		var path := Localized.script(Library.game_root, "jp" if not translated.is_empty() else _normal(language), name)
+		_stamps[key] = ("%d:%d" % [GraphData.VERSION, FileAccess.get_modified_time(path)]) + (":" + translated if not translated.is_empty() else "") \
 			if not name.is_empty() and FileAccess.file_exists(path) else ""
 	return _stamps[key]
 
@@ -191,4 +199,4 @@ static func _key(snapshot: Dictionary, language: String) -> String:
 
 
 static func _normal(language: String) -> String:
-	return "en" if language == "en" else "jp"
+	return Library._story_locale(language)

@@ -1,6 +1,13 @@
 extends Control
 
 const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
+const Campaigns := preload("res://mods/mod_campaigns.gd")
+const ModUiLocale := preload("res://presentation/ui_locale.gd")
+const ModRuntime := preload("res://mods/mod_runtime.gd")
+const ModLocalePicker := preload("res://mods/ui/mod_locale_picker.gd")
+const ModSettingsShell := preload("res://mods/ui/mod_settings_shell.gd")
+const ModKit := preload("res://mods/ui/ui_kit.gd")
+const ModMenu := preload("res://mods/ui/mod_menu.tscn")
 
 const GameExit := preload("res://presentation/game_exit.gd")
 const SystemCommands := preload("res://presentation/system_commands.gd")
@@ -46,6 +53,11 @@ const GAME_ROOT := "user://game"
 
 @onready var _diagnostics := preload("res://diagnostics/performance_tools.gd").new()
 var _screen: Control
+var _mods: ModRuntime
+var _mod_ui_sounds: UiSounds
+var _mods_started := false
+var _preinstall_locale_loaded := false
+var _mods_boot_ok := false
 var _system_notice: Notice
 var _saving_marker: SavingIndicator
 var _saving_sound: UiSounds
@@ -107,6 +119,11 @@ func _ready() -> void:
 
 func _setup(message: String = "", blocker := "", repair_title := false) -> void:
 	_stop_story_data() # a repair may replace the files the conversion reads
+	if not _mods_started and not _preinstall_locale_loaded and "--safe-mods" not in OS.get_cmdline_user_args():
+		_preinstall_locale_loaded = true
+		var cache := ModRuntime.new("user://mods", GAME_ROOT).preinstall_locale()
+		if not cache.is_empty():
+			ModUiLocale.select(cache.catalog, cache.locale)
 	var screen := InstallScreen.instantiate()
 	screen.setup(GAME_ROOT, message, str(_settings.value("ui_language")), blocker, repair_title)
 	screen.installed.connect(_boot)
@@ -116,7 +133,16 @@ func _setup(message: String = "", blocker := "", repair_title := false) -> void:
 
 func _boot() -> void:
 	_diagnostics.mark(&"boot_begin")
+	if not _mods_started:
+		_mods_started = true
+		_mods = ModRuntime.new("user://mods", GAME_ROOT, UiFont.menu_font.bind(GAME_ROOT), _play_mod_ui_sound)
+		Campaigns.clear()
+		ImageSource.clear_skins()
+		Campaigns.locales = _mods.locales
+		_mods_boot_ok = _mods.boot("--safe-mods" in OS.get_cmdline_user_args())
+		_sync_optional_interface_locale()
 	Library.invalidate_cache() # An install or repair may just have replaced the scripts.
+	_mods._configure_story_source(Library.read)
 	_apply_cursor()
 	_prepare_story_data()
 	var cover := _loading_cover()
@@ -286,9 +312,16 @@ func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	screen.entry_mode = entry_mode
 	screen.publisher_voice = publisher_voice
 	screen.cleared = _progress.system_flag(Progress.CLEAR_FLAG) == 1
+	screen.mods_available = _mods != null
+	if _mods != null:
+		screen.show_mods_button = _mods.title_button_visible()
+		screen.mods_requested.connect(_open_mod_menu)
+		screen.title_mods_restored.connect(func() -> void:
+			if _mods.set_title_button_visible(true):
+				screen.show_mods_button = true)
 	if not screen.setup(_assets, _settings):
 		screen.free()
-		_setup("Could not open the title assets. Select the original folder to repair them.", "", true)
+		_setup(ModUiLocale.text("aquarium.error.title_repair", "Could not open the title assets. Select the original folder to repair them."), "", true)
 		return
 	screen.config_requested.connect(_config)
 	screen.exit_requested.connect(_exit_game)
@@ -299,12 +332,206 @@ func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	screen.bonus_requested.connect(_extra)
 	screen.bonus_voice_requested.connect(_bonus_voice)
 	_show(screen)
+	if _mods != null and _mods_boot_ok:
+		_mods.mark_boot_ready()
 	var language := str(_settings.value("ui_language"))
 	if _story_shown:
 		_let_go(language)
 	_prepare_ahead(language, not _story_shown)
 	_story_shown = false
 	Assets.prefetch(ExtraScreen.pictures(GAME_ROOT, language))
+
+
+func _play_mod_ui_sound(cue: String) -> void:
+	if _mod_ui_sounds == null:
+		_mod_ui_sounds = UiSounds.new()
+		_mod_ui_sounds.setup(GAME_ROOT)
+		add_child(_mod_ui_sounds)
+	_mod_ui_sounds.cue(cue)
+
+
+func _open_mod_menu() -> void:
+	if _mods == null or not is_instance_valid(_screen) or _screen.scene_file_path != TitleScreen.resource_path:
+		return
+	_show_mod_menu()
+
+
+func _show_mod_menu(tab := 0) -> void:
+	var menu := ModMenu.instantiate()
+	menu.initial_tab = tab
+	var ui_locale := _mods.locale_preference("ui", "")
+	if not ui_locale.is_empty():
+		menu.translate_mod_ui = func(key: String, fallback: String) -> String:
+			return ModUiLocale.template(key, fallback)
+	var sounds := UiSounds.new()
+	sounds.setup(GAME_ROOT)
+	menu.add_child(sounds)
+	menu.sound_requested.connect(sounds.cue)
+	_refresh_mod_menu(menu)
+	menu.back_requested.connect(_title)
+	menu.settings_requested.connect(_open_mod_settings)
+	menu.campaign_requested.connect(func(entry: String) -> void:
+		_start_story({}, entry, _mods.locale_preference("story", str(_settings.value("ui_language")))))
+	menu.campaign_slot_requested.connect(func(id: String, slot: int) -> void:
+		_load_campaign_slot(menu, id, slot))
+	menu.resolution_requested.connect(func(id: String, fingerprint: String, decision: String) -> void:
+		if not _mods.resolve_story_conflict(id, fingerprint, decision):
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.resolution_failed", tr("This choice could not be applied. Check the current conflicts.")))
+		_refresh_mod_menu(menu))
+	menu.operation_requested.connect(func(id: String, enabled: bool) -> void:
+		if not _mods.set_story_operation_enabled(id, enabled):
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.operation_failed", tr("Could not change this operation.")))
+		_refresh_mod_menu(menu))
+	menu.composition_requested.connect(func() -> void:
+		var language := _mods.locale_preference("story", str(_settings.value("ui_language")))
+		var state: Dictionary = _mods.story_composition(language)
+		if not state.get("active", false) or not state.get("ok", false) or str(state.get("entry", "")).is_empty():
+			_mod_message(menu, str(state.get("error", "")))
+			_refresh_mod_menu(menu)
+			return
+		_start_story({}, str(state.entry), language))
+	menu.composition_extra_requested.connect(func() -> void:
+		if _progress.system_flag(Progress.CLEAR_FLAG) != 1:
+			return
+		var language := _mods.locale_preference("story", str(_settings.value("ui_language")))
+		var state: Dictionary = _mods.story_composition(language)
+		if state.ok and state.active and not str(state.extra_entry).is_empty():
+			_start_story({}, str(state.extra_entry), language))
+	menu.locale_requested.connect(func(domain: String, locale: String) -> void:
+		var saved := _mods.set_locale_preference(domain, locale)
+		if saved and domain == "ui":
+			_sync_optional_interface_locale()
+			var art_requires_restart := _mods.has_localized_textures(locale) or _mods.has_localized_textures(ui_locale)
+			_show_mod_menu.call_deferred(2)
+			if art_requires_restart:
+				_mod_locale_restart_notice.call_deferred()
+		else:
+			_refresh_mod_menu(menu)
+			if not saved:
+				_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.locale_failed", tr("Could not change the mod language."))))
+	menu.activation_requested.connect(func(id: String, enabled: bool) -> void:
+		if not _mods.set_enabled(id, enabled):
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.change_failed", tr("Could not change the mod. Check its package and diagnostics.")))
+		_refresh_mod_menu(menu))
+	menu.remove_requested.connect(func(id: String) -> void:
+		if not _mods.remove_package(id):
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.disable_to_remove", tr("Disable this mod and restart before removing it.")))
+		_refresh_mod_menu(menu))
+	menu.title_button_visibility_requested.connect(func(visible: bool) -> void:
+		if _mods.set_title_button_visible(visible) and not visible:
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.restore_title", tr("To restore MOD on the title, tap the logo three times, press Ctrl+M, or press the controller's Back/Select button.")))
+		_refresh_mod_menu(menu))
+	menu.safe_mode_requested.connect(func() -> void:
+		if not _mods.set_safe_mode(not _mods.safe_mode_next_boot()):
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.safe_mode_failed", tr("Could not update safe mode.")))
+		_refresh_mod_menu(menu))
+	menu.diagnostics_requested.connect(func(id: String) -> void:
+		for row: Dictionary in _mods.list_packages():
+			if row.id == id:
+				_mod_message(menu, str(row.issue) if not str(row.issue).is_empty() else ModUiLocale.text("aquarium.mod_menu.no_diagnostics", tr("No package diagnostics recorded.")))
+				break)
+	menu.import_requested.connect(func() -> void: _pick_mod(menu))
+	_show(menu)
+
+
+func _sync_optional_interface_locale() -> void:
+	var tag := _mods.locale_preference("ui", "")
+	ModUiLocale.select(_mods.locales, tag)
+	if _mods_boot_ok:
+		_mods.save_installer_locale()
+	UiFont.set_optional_fallback(GAME_ROOT, _mods.locale_font(tag, "ui"))
+
+
+func _mod_locale_restart_notice() -> void:
+	if is_instance_valid(_screen) and _screen.scene_file_path == ModMenu.resource_path:
+		_mod_message(_screen, ModUiLocale.text("aquarium.mod_menu.art_restart", tr("Localized interface images change the next time you start the game.")))
+
+
+func _open_mod_settings(id: String) -> void:
+	var contents := _mods.create_settings_page(id)
+	if contents == null:
+		_mod_message(_screen, ModUiLocale.text("aquarium.mod_menu.settings_failed", tr("Could not open this mod's settings.")))
+		return
+	var page := ModSettingsShell.new()
+	page.back_requested.connect(_show_mod_menu)
+	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	page.add_theme_constant_override("separation", 12)
+	page.theme = ModKit.make_theme(UiFont.menu_font(GAME_ROOT))
+	var back := ModKit.tab(ModUiLocale.text("aquarium.mod_menu.back", tr("BACK")), page.back_requested.emit, _play_mod_ui_sound, false, true)
+	page.add_child(back)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
+	page.add_child(scroll)
+	contents.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(contents)
+	_show(page)
+	back.grab_focus()
+
+
+func _refresh_mod_menu(menu: Control) -> void:
+	var rows := _mods.list_packages()
+	var selected := {"ui": _mods.locale_preference("ui", ""), "story": _mods.locale_preference("story", "")}
+	for row: Dictionary in rows:
+		for campaign: Dictionary in row.campaigns:
+			campaign.title = _mods.locales.resolve_ui(selected.ui, campaign.id + ".title", campaign.title)
+	menu.configure(rows, _mods.title_button_visible(), UiFont.menu_font(GAME_ROOT), _mods.safe_mode_next_boot())
+	var story_language := _mods.locale_preference("story", str(_settings.value("ui_language")))
+	var composition := _mods.story_composition(story_language)
+	if _progress.system_flag(Progress.CLEAR_FLAG) != 1:
+		composition["extra_entry"] = ""
+	var campaigns: Array = _mods.story_campaigns()
+	var known := {}
+	for campaign: Dictionary in campaigns:
+		known[campaign.id] = true
+		known[campaign.get("expanded_id", "")] = true
+		campaign.title = _mods.locales.resolve_ui(selected.ui, str(campaign.id) + ".title", str(campaign.title))
+	var slots := _saves.campaign_slots()
+	for slot: Dictionary in slots:
+		if not known.has(slot.id):
+			known[slot.id] = true
+			campaigns.append({"id": slot.id, "title": slot.id, "active": false})
+		slot.reason = ModUiLocale.save_error(slot.reason) if not str(slot.reason).is_empty() else ""
+	menu.configure_story(composition, _mods.story_conflicts(), _mods.story_operations(), campaigns, slots)
+	menu.configure_locales({"ui": _mods.locales.locales("ui"), "story": _mods.locales.locales("story")}, selected)
+
+
+## Re-read after the selection, rather than trusting a snapshot cached by the UI.
+func _load_campaign_slot(menu: Control, id: String, slot: int) -> void:
+	var entry := _saves.peek(slot)
+	var saved: Dictionary = entry.get("snapshot", {})
+	if saved.is_empty() or saved.get("campaign", {}).get("id") != id:
+		_mod_message(menu, ModUiLocale.save_error(str(entry.reason)) if entry.has("reason") else ModUiLocale.text("aquarium.mod_menu.slot_unavailable", tr("This campaign save is unavailable.")))
+		return
+	_load(func() -> void: _restore_story(saved, slot))
+
+
+func _mod_message(menu: Control, text: String) -> void:
+	var popup := AcceptDialog.new()
+	popup.title = ModUiLocale.text("aquarium.mod_menu.title", tr("MOD MENU"))
+	popup.dialog_text = text
+	menu.add_child(popup)
+	popup.confirmed.connect(popup.queue_free)
+	popup.canceled.connect(popup.queue_free)
+	popup.popup_centered()
+
+
+func _pick_mod(menu: Control) -> void:
+	var picker := FileDialog.new()
+	picker.title = ModUiLocale.text("aquarium.mod_menu.picker_title", tr("Import mod package"))
+	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	picker.access = FileDialog.ACCESS_FILESYSTEM
+	picker.use_native_dialog = true
+	picker.add_filter("*.zip", ModUiLocale.text("aquarium.mod_menu.picker_filter", tr("AQUARIUM mod package")))
+	menu.add_child(picker)
+	picker.canceled.connect(picker.queue_free)
+	picker.file_selected.connect(func(path: String) -> void:
+		var result := _mods.import_package(path)
+		if not result.ok:
+			_mod_message(menu, result.error)
+		_refresh_mod_menu(menu)
+		picker.queue_free())
+	picker.popup_centered_ratio(0.75)
 
 
 ## Back at the title, what only the story and its menus were showing is dropped.
@@ -374,6 +601,8 @@ func _config(speak_on_entry: bool = true, keep_footer := false, previous_wallpap
 
 func _create_config(language: String, speak_on_entry: bool, can_save: bool, shared_bars_visible: bool) -> Control:
 	var screen := ConfigScreen.instantiate()
+	if _mods != null and not _mods.locales.locales("ui").is_empty():
+		screen.mod_locale_factory = _make_mod_config_locale_picker
 	screen.setup(_config_layout, _assets, _settings, speak_on_entry, can_save, shared_bars_visible, _notice())
 	screen.closed.connect(_close_config)
 	screen.exit_requested.connect(_exit_game)
@@ -382,6 +611,25 @@ func _create_config(language: String, speak_on_entry: bool, can_save: bool, shar
 	_cached_config = screen
 	_cached_config_language = language
 	return screen
+
+
+func _make_mod_config_locale_picker() -> Control:
+	var picker := ModLocalePicker.new()
+	picker.theme = ModKit.make_theme(UiFont.menu_font(GAME_ROOT))
+	picker.setup(_mods.locales.locales("ui"), _mods.locale_preference("ui", ""),
+		_set_mod_interface_locale_from_config, _mods.locales.resolve_ui)
+	picker.preference_failed.connect(func(): _notice().present(ModUiLocale.text("aquarium.mod_menu.locale_failed", tr("Could not change the mod language.")), true))
+	return picker
+
+
+func _set_mod_interface_locale_from_config(locale: String) -> bool:
+	var previous := _mods.locale_preference("ui", "")
+	if not _mods.set_locale_preference("ui", locale):
+		return false
+	_sync_optional_interface_locale()
+	if _mods.has_localized_textures(previous) or _mods.has_localized_textures(locale):
+		_notice().present(ModUiLocale.text("aquarium.mod_menu.art_restart", tr("Localized interface images change the next time you start the game.")))
+	return true
 
 
 func _notice() -> Notice:
@@ -460,13 +708,17 @@ func _choose_opening(first: String, mouse: bool, restoring := false, history := 
 				var speed := roundi(clampf(float(_settings.value("option_256", 50)), 0.0, 100.0) * 32.0 / 100.0)
 				delay = Stage.transition_frames(int(cues[transition].frames), speed)
 	var choice := OpeningChoice.new()
+	if _mods != null:
+		# Keep the two original choices and their order. Additional choices
+		# only exist while an opted-in mod supplies translations.
+		choice.extra_languages = _mods.locales.original_story_locales(first).slice(0, 4)
 	if not choice.setup(_assets, mouse, float(_settings.value("menu_animation_speed", 50)), delay, _notice()):
 		choice.free()
-		_show_story_error("Could not open the original story language menu.")
+		_show_story_error(ModUiLocale.text("aquarium.error.opening_menu", "Could not open the original story language menu."))
 		return false
 	# Japanese continues after the menu. English loads a new script with its own crossfade.
 	choice.selected.connect(func(language: String) -> void:
-		var crossed := transition if language == "jp" else -1
+		var crossed := transition if language != "en" else -1
 		_start_story({}, first, language, crossed, BackHistory.answer_opening(history, first, language)))
 	if not restoring:
 		choice.options_opened.connect(_autosave_opening.bind(first))
@@ -495,6 +747,10 @@ func _show_story_error(message: String) -> void:
 
 func _start_story(saved := {}, first := "", selected_language := "", opening_crossfade := -1,
 		history: Variant = null, info := "") -> bool:
+	var problem := Campaigns.restore_error(saved)
+	if not problem.is_empty():
+		_show_story_error(ModUiLocale.save_error(problem))
+		return false
 	var opening := Runner.opening_scene_of(saved)
 	if not opening.is_empty():
 		return _choose_opening(opening, false, true, [], info)
@@ -502,17 +758,33 @@ func _start_story(saved := {}, first := "", selected_language := "", opening_cro
 	var language := selected_language if not selected_language.is_empty() else Runner.language_of(saved, ui_language)
 	_diagnostics.mark(&"story_setup_begin")
 	var screen := StoryScreen.instantiate()
-	screen.first_scene = first if not first.is_empty() else Library.FIRST_SCENE
+	var custom := Campaigns.is_custom(str(saved.get("scene", first)))
+	screen.first_scene = str(saved.get("scene", first)) if custom else (first if not first.is_empty() else Library.FIRST_SCENE)
 	screen.opening_crossfade = opening_crossfade
 	screen.back_history = history
 	screen.previous_info = info
+	if _mods != null:
+		screen.story_locale_font = _mods.locale_font(language, "story")
 	screen.set_notice(_notice())
 	if not screen.setup(_assets, _settings, language, _saves, ui_language):
 		screen.free()
 		_diagnostics.mark(&"story_setup_failed")
-		_show_story_error("Could not load the original story.\n" + Library.last_error)
+		_show_story_error(ModUiLocale.text("aquarium.error.story_load", "Could not load the original story.") + "\n" + Library.last_error)
 		return false
-	screen.progress = _progress
+	screen.isolated_progress = custom
+	var previous := _story_screen()
+	if custom and previous != null and previous.isolated_progress:
+		# Opening the replacement Progress before the outgoing screen flushes
+		# would read stale campaign read marks on a same-campaign load.
+		previous.progress.flush()
+	if custom:
+		var requirement := Campaigns.save_requirement(screen.first_scene)
+		var folder := str(requirement.id)
+		if Campaigns.is_composition(screen.first_scene):
+			folder = folder.path_join(requirement.revision)
+		screen.progress = Progress.open("user://mods/campaigns/".path_join(folder).path_join("progress.json"))
+	else:
+		screen.progress = _progress
 	screen.config_requested.connect(_config)
 	screen.exit_requested.connect(_exit_game)
 	screen.previous_start.connect(_previous_start)
@@ -527,11 +799,16 @@ func _start_story(saved := {}, first := "", selected_language := "", opening_cro
 	if _config_layout != null:
 		screen.key_defaults = _config_layout.keyboard_defaults
 	screen.begin_on_ready = saved.is_empty()
+	if _mods != null and _mods.has_active_mods():
+		screen.mod_event = _mods.notify_story
+		var entry_context := {"scene": str(saved.get("scene", screen.first_scene)), "locale": language}
+		screen.tree_exiting.connect(func(): _mods.notify_story.call_deferred("leave", screen.mod_story_context()))
+		screen.tree_entered.connect(func(): _mods.notify_story.call_deferred("enter", entry_context))
 	_show(screen)
 	_story_shown = true
 	_diagnostics.mark(&"story_attached")
 	if not saved.is_empty() and not screen.restore(saved, info):
-		_show_story_error("セーブデータを読み込めませんでした。" if ui_language == "jp" else "Could not load the save.")
+		_show_story_error(ModUiLocale.text("aquarium.error.save_load", "セーブデータを読み込めませんでした。" if ui_language == "jp" else "Could not load the save."))
 		return false
 	return true
 
@@ -539,6 +816,9 @@ func _start_story(saved := {}, first := "", selected_language := "", opening_cro
 ## Previous reopens an answered language selector, or replays the original script-entry marker.
 ## Neither the time spent on the initial selector nor its disk autosave is repeated.
 func _previous_start(target: Dictionary, history: Array) -> void:
+	if Campaigns.is_custom(str(target.get("scene", ""))):
+		_start_story({}, target.scene, target.language)
+		return
 	var generic := BackHistory.previous_message(str(_settings.value("ui_language")))
 	if target.kind == "opening":
 		_choose_opening(target.scene, false, true, history, generic)
@@ -547,7 +827,7 @@ func _previous_start(target: Dictionary, history: Array) -> void:
 	if target.language == "jp":
 		_choose_opening(target.scene, false, false, repeated, "最初に戻りました")
 	else:
-		_start_story({}, target.scene, "en", -1, repeated, " Returned to the beginning.")
+		_start_story({}, target.scene, target.language, -1, repeated, " Returned to the beginning.")
 
 
 ## BONUS: the EXTRA MENU over what the player has unlocked. Closing it is the way back to the title.
@@ -686,6 +966,9 @@ func _close_save_menu() -> void:
 
 func _overlay_slot_action(slot: int, save: bool) -> void:
 	var entry := _saves.peek(slot)
+	if entry.has("reason"):
+		_mod_message(_save_menu, ModUiLocale.save_error(entry.reason))
+		return
 	if save and _save_menu.can_save and not entry.get("locked", false):
 		_save_menu.confirm_slot(true, func():
 			_write_slot(slot, _config_parent)
@@ -707,7 +990,8 @@ func _load_overlay_slot(snapshot: Dictionary, slot := 0) -> void:
 
 func _restore_story(snapshot: Dictionary, slot := 0) -> bool:
 	var info := _load_message(slot) if slot > 0 else ""
-	if _screen.scene_file_path == StoryScreen.resource_path and Runner.opening_scene_of(snapshot).is_empty():
+	if _screen.scene_file_path == StoryScreen.resource_path and Runner.opening_scene_of(snapshot).is_empty() \
+			and not snapshot.has("campaign") and not _screen.isolated_progress:
 		var restored: bool = _screen.restore(snapshot, info)
 		_screen.refresh_save_ui(restored)
 		return restored
@@ -782,6 +1066,9 @@ func _leave_save_menu_for_title() -> void:
 
 func _story_slot_action(slot: int, save: bool, edge: bool) -> void:
 	var entry := _saves.peek(slot)
+	if entry.has("reason"):
+		_notice().present(ModUiLocale.save_error(entry.reason), true)
+		return
 	if save:
 		if entry.get("locked", false):
 			return
@@ -833,6 +1120,9 @@ func _quick(save: bool) -> void:
 		return
 	var slot := StorySaves.QUICK_FIRST
 	var entry := _saves.peek(slot)
+	if entry.has("reason"):
+		_notice().present(ModUiLocale.save_error(entry.reason), true)
+		return
 	if entry.has("snapshot"):
 		story.confirm_action(3, "option_223", 223, func() -> void:
 			_load(func() -> void:
@@ -901,7 +1191,8 @@ func _suspend() -> void:
 			_suspended = true
 			get_tree().quit()
 		else:
-			push_warning("Could not suspend"))
+			var problem := _saves.suspend_error(_saves.suspended()) if _saves.has_suspend() else ""
+			_notice().present(tr(problem) if not problem.is_empty() else tr("Could not suspend."), true))
 
 
 ## The first screen after the boot movie: the title, or where the player left off. A suspended game resumes at once
@@ -910,15 +1201,14 @@ func _first_screen(publisher_skipped := false, publisher_voice := {}) -> void:
 	_title("publisher_skip" if publisher_skipped else "cold", publisher_voice)
 	if _screen == null or _screen.scene_file_path != TitleScreen.resource_path:
 		return # Leave suspend and auto-load alone when the title could not open.
-	var saved := _saves.suspended()
-	if not saved.is_empty() and not Runner.describe("", saved).is_empty():
-		if _start_story(saved):
-			_saves.clear_suspend()
-	elif int(_settings.value("option_189", 190)) == 189:
-		var slot := _saves.newest_slot()
-		var entry := _saves.peek(slot)
-		if entry.has("snapshot"):
-			_restore_story(entry.snapshot, slot)
+	var entry := _saves.startup_entry(int(_settings.value("option_189", 190)) == 189)
+	if entry.has("reason"):
+		_screen.show_message(ModUiLocale.save_error(entry.reason))
+	elif entry.get("suspend", false):
+		if _start_story(entry.snapshot):
+			_saves.clear_suspend(entry.snapshot)
+	elif entry.has("slot"):
+		_restore_story(entry.snapshot, entry.slot)
 
 
 func _return_to_title() -> void:
@@ -1101,6 +1391,8 @@ func _exit_game() -> void:
 
 
 func _exit_tree() -> void:
+	ModUiLocale.select(null, "")
+	UiFont.set_optional_fallback(GAME_ROOT, null)
 	if FidelityTrace.enabled:
 		FidelityTrace.stop()
 	if not _shutting_down:

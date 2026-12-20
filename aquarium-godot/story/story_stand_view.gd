@@ -35,6 +35,18 @@ func setup(root: String, pixels: WorkingSet = null) -> bool:
 	return true
 
 
+## A composed expression for mod-owned scenes. Uses the same source chips
+## and blending as the story stage, without allocating a parallel atlas.
+func sprite_frame(file: String, index: int) -> Dictionary:
+	var frame := _page(file, index)
+	if frame.is_empty():
+		return {}
+	var pixels := _page_pixels(_pixels, frame)
+	if pixels == null or pixels.is_empty():
+		return {}
+	return {"texture": ImageTexture.create_from_image(pixels), "origin": frame.bounds.position}
+
+
 ## True when every sprite of the table can be drawn: its files are there. Pictures are composed only
 ## when drawn, so that opening a scene does not wait for all of them.
 func ready(stands: Dictionary) -> bool:

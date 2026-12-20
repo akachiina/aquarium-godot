@@ -7,15 +7,21 @@ signal continue_requested
 signal bonus_voice_requested
 signal bonus_requested
 signal entrance_skip_requested
+signal mods_requested
+signal title_mods_restored
 
+const UiLocale := preload("res://presentation/ui_locale.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const TitleButton := preload("res://title/title_button.gd")
+const ModButton := preload("res://title/mod_title_button.gd")
 const Settings := preload("res://config/settings.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const Stage := preload("res://story/story_stage.gd")
 const WhiteMix := preload("res://presentation/white_mix.gdshader")
 # title.bin: Fade(200, 0, 1). 200 centiseconds become 120 script ticks.
 const EXIT_FADE_TICKS := 120
+# Alpha bounds of the installed PC title_logo.png in its 1920 × 1080 canvas.
+const LOGO_ART_BOUNDS := Rect2(1368, 19, 533, 261)
 const SKIP_FLASH_TICKS := 30 # title.bin bank 1: Flash(50, 0, 0)
 const SKIP_MENU_READY := 8 # Eight one-tick waits, including the inactive highlight pages.
 const SKIP_MENU_ORDER := ["START", "CONTINUE", "EXTRA", "CONFIG", "BONUS", "END"]
@@ -57,6 +63,18 @@ var entry_mode := "default"
 var publisher_voice := {}
 var _can_skip_entrance := false
 var _entrance_tween: Tween
+var mods_available := false
+var show_mods_button := true:
+	set(value):
+		show_mods_button = value
+		if is_node_ready():
+			_sync_mod_button()
+var _mod_button: TitleButton
+var _menu_ready := false
+var _overlay_open := false
+var _logo_bounds := Rect2()
+var _logo_taps := 0
+var _last_logo_tap := -1000
 
 
 func setup(assets: RefCounted, settings: Settings) -> bool:
@@ -120,15 +138,103 @@ func _ready() -> void:
 		var button := TitleButton.new()
 		button.name = item[0].capitalize()
 		button.setup(_catalog, item[1], item[0])
-		button.mouse_entered.connect(_mouse_entered.bind(button))
-		button.mouse_exited.connect(_mouse_exited.bind(button))
-		button.focus_entered.connect(_focus_entered.bind(button))
-		button.pressed.connect(_pressed.bind(button))
-		_buttons.add_child(button)
-		_buttons_by_order.append(button)
-
+		_connect_button(button)
+	if mods_available:
+		if _logo_image != null:
+			_logo_bounds = Rect2(LOGO_ART_BOUNDS.position * _logo_image.get_size() / Vector2(1920, 1080),
+				LOGO_ART_BOUNDS.size * _logo_image.get_size() / Vector2(1920, 1080))
+		_sync_mod_button()
 	_start_entrance(voice, call)
 
+
+func _connect_button(button: TitleButton) -> void:
+	var description := UiLocale.text("aquarium.native.title." + button.action.to_lower(), "")
+	if not description.is_empty():
+		button.accessibility_name = description
+	button.mouse_entered.connect(_mouse_entered.bind(button))
+	button.mouse_exited.connect(_mouse_exited.bind(button))
+	button.focus_entered.connect(_focus_entered.bind(button))
+	button.pressed.connect(_pressed.bind(button))
+	_buttons.add_child(button)
+	_buttons_by_order.append(button)
+
+
+func _sync_mod_button() -> void:
+	if mods_available and show_mods_button and _mod_button == null:
+		if _buttons_by_order.size() < 2:
+			return
+		var bonus := _buttons_by_order[-2]
+		var end := _buttons_by_order[-1]
+		var bounds := bonus.authored_bounds()
+		bounds.position.y = end.authored_bounds().position.y
+		var button := ModButton.new()
+		button.name = "Mod"
+		button.setup_mod(bounds)
+		_mod_button = button
+		_connect_button(button)
+		_buttons_by_order.pop_back()
+		_buttons_by_order.insert(_buttons_by_order.size() - 1, button)
+		_buttons.move_child(button, end.get_index())
+		_layout_menu()
+		if _menu_ready:
+			if not _overlay_open: _enable_menu()
+			else: button.focus_mode = Control.FOCUS_NONE
+			var tween := button.create_tween()
+			tween.tween_method(button.set_entry_tick, 0.0, 30.0, 0.5)
+	elif not show_mods_button and _mod_button != null:
+		if _active == _mod_button: _select(null, false)
+		_buttons_by_order.erase(_mod_button)
+		_buttons.remove_child(_mod_button)
+		_mod_button.queue_free()
+		_mod_button = null
+		_layout_menu()
+		if _menu_ready and not _overlay_open: _enable_menu()
+
+
+func _layout_menu() -> void:
+	if _mod_button == null:
+		for button: TitleButton in _buttons_by_order:
+			button.set_menu_slot(button.authored_bounds().position.y)
+		return
+	# Keep START and END at the original anchors in either SPM layout.
+	# All entries use one pitch, including BONUS → MOD → END.
+	var first: float = _buttons_by_order[0].authored_bounds().position.y
+	var last: float = _buttons_by_order[-1].authored_bounds().position.y
+	var pitch := (last - first) / float(_buttons_by_order.size() - 1)
+	for i in _buttons_by_order.size():
+		_buttons_by_order[i].set_menu_slot(roundf(first + i * pitch), maxf(1.0, floorf(pitch) - 2.0))
+
+
+func _handle_restore(event: InputEvent) -> bool:
+	if not mods_available or show_mods_button or not _menu_ready or _overlay_open \
+			or _leaving or _opening_config or _message.visible or not is_visible_in_tree():
+		_logo_taps = 0
+		return false
+	var shortcut: bool = event is InputEventKey and event.pressed and not event.echo \
+		and event.ctrl_pressed and event.physical_keycode == KEY_M
+	shortcut = shortcut or (event is InputEventJoypadButton and event.pressed \
+		and event.button_index == JOY_BUTTON_BACK)
+	if shortcut:
+		_logo_taps = 0
+		title_mods_restored.emit()
+		return true
+	if event.device == InputEvent.DEVICE_ID_EMULATION:
+		return false
+	if (event is InputEventScreenTouch and event.pressed and event.index == 0) \
+			or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
+		var local: Vector2 = _logo.get_global_transform_with_canvas().affine_inverse() * event.position
+		if not _logo_bounds.has_area() or _logo_image == null or not _logo_bounds.has_point(
+				local / _logo.size * _logo_image.get_size()):
+			_logo_taps = 0
+			return false
+		var now := Time.get_ticks_msec()
+		_logo_taps = 1 if now - _last_logo_tap > 500 else _logo_taps + 1
+		_last_logo_tap = now
+		if _logo_taps == 3:
+			_logo_taps = 0
+			title_mods_restored.emit()
+		return true
+	return false
 
 func _start_entrance(voice: AudioStreamPlayer, call: AudioStreamOggVorbis) -> void:
 	var entrance := create_tween().set_parallel()
@@ -171,11 +277,14 @@ func _start_entrance(voice: AudioStreamPlayer, call: AudioStreamOggVorbis) -> vo
 			entrance.tween_property(_curtain, "modulate:a", 0.0, 1.0)
 	if entry_mode in ["publisher_skip", "cold"]:
 		var gate := create_tween()
-		gate.tween_interval((lead + SKIP_MENU_READY) / 60.0)
+		gate.tween_interval((lead + SKIP_MENU_READY + int(_mod_button != null)) / 60.0)
 		ready_signal = gate.finished
 	for i in _buttons_by_order.size():
 		var button := _buttons_by_order[i]
-		var delay := (lead + SKIP_MENU_ORDER.find(button.action)) / 60.0 \
+		var menu_index := SKIP_MENU_ORDER.find(button.action)
+		if _mod_button != null and button.action in ["MOD", "END"]:
+			menu_index = SKIP_MENU_ORDER.find("END") + int(button.action == "END")
+		var delay := (lead + menu_index) / 60.0 \
 			if entry_mode in ["publisher_skip", "cold"] else 1.0 + i / 60.0
 		entrance.tween_method(button.set_entry_tick, 0.0, 30.0, 0.5).set_delay(delay)
 	ready_signal.connect(_enable_menu)
@@ -224,6 +333,8 @@ func _menu() -> Array:
 
 
 func _enable_menu() -> void:
+	_menu_ready = true
+	if _overlay_open: return
 	_can_skip_entrance = false
 	for i in _buttons_by_order.size():
 		var button := _buttons_by_order[i]
@@ -237,6 +348,8 @@ func set_save_menu_overlay(_active: bool) -> void:
 
 
 func set_config_overlay(open: bool) -> void:
+	_overlay_open = open
+	_logo_taps = 0
 	set_process_input(not open)
 	_buttons.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if open \
 		else Control.FOCUS_BEHAVIOR_INHERITED
@@ -245,11 +358,15 @@ func set_config_overlay(open: bool) -> void:
 		button.disabled = open
 		button.focus_mode = Control.FOCUS_NONE if open else Control.FOCUS_ALL
 	if not open:
+		if _menu_ready: _enable_menu()
 		_select(null, false)
 		_mouse_navigation = false
 
 
 func _input(event: InputEvent) -> void:
+	if _handle_restore(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _can_skip_entrance and ((event is InputEventScreenTouch and event.pressed) \
 			or (event is InputEventMouseButton and event.pressed \
 			and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT])):
@@ -330,7 +447,7 @@ func _pressed(button: TitleButton) -> void:
 	if button.action == "CONFIG":
 		_open_config()
 		return
-	if button.action in ["START", "EXTRA", "BONUS"]:
+	if button.action in ["START", "EXTRA", "BONUS", "MOD"]:
 		_leaving = true
 		if int(_settings.value("system_voice_enabled")) == 545:
 			if button.action == "START":
@@ -340,13 +457,16 @@ func _pressed(button: TitleButton) -> void:
 				bonus_voice_requested.emit() # The bonus greeting outlives the title screen.
 		set_config_overlay(true)
 		# This is the script's black fade, not a menu animation. Keep its 2:1 tick ratio to Wait(100, 0).
-		var ticks := 30 if button.action == "BONUS" else EXIT_FADE_TICKS
+		var ticks := 30 if button.action in ["BONUS", "MOD"] else EXIT_FADE_TICKS
 		var fade := create_tween()
 		fade.tween_method(_set_exit_fade.bind(ticks), 0.0, float(ticks), ticks / 60.0)
 		await fade.finished
 		%Video.set_playback_active(false) # title.bin deletes the movie object before Wait(100, 0).
 		if button.action == "BONUS":
 			bonus_requested.emit() # Bank 4 opens the gallery directly after clearing the title.
+			return
+		if button.action == "MOD":
+			mods_requested.emit()
 			return
 		# title.bin explicitly waits a second on black after the title transition. Mode 0 accepts advance.
 		_opening_extra = button.action == "EXTRA"
