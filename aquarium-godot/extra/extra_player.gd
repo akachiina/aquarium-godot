@@ -109,10 +109,12 @@ func step(direction: int) -> void:
 		return
 	var line := _order if mode == Mode.SHUFFLE and not _order.is_empty() else open
 	var at := line.find(current)
-	if mode == Mode.SHUFFLE and direction > 0 and at == line.size() - 1:
-		_build_order()
-		line = _order
-		at = -1
+	if mode == Mode.SHUFFLE and at >= 0 and (at + direction < 0 or at + direction >= line.size()):
+		# Both native transport controls start a fresh permutation at the edge.
+		# Unlike entering shuffle, no track is pinned in the new cycle.
+		_build_order(false)
+		play_track(_order.front() if direction > 0 else _order.back(), true)
+		return
 	var target: int = line[0] if at < 0 and direction > 0 else line[(at + direction + line.size()) % line.size()] \
 		if at >= 0 else line[line.size() - 1]
 	play_track(target, true)
@@ -146,7 +148,7 @@ func _apply_loop(stream: AudioStreamOggVorbis, row: Dictionary) -> void:
 	stream.loop_offset = float(row.loop) / stream.packet_sequence.sampling_rate if stream.loop else 0.0
 
 
-func _build_order() -> void:
+func _build_order(anchor_current := true) -> void:
 	_order = open_tracks()
 	for i in range(_order.size() - 1, 0, -1):
 		var j := _random.randi_range(0, i)
@@ -154,7 +156,7 @@ func _build_order() -> void:
 		_order[i] = _order[j]
 		_order[j] = swap
 	var at := _order.find(current)
-	if at > 0:
+	if anchor_current and at > 0:
 		_order.remove_at(at)
 		_order.push_front(current)
 
