@@ -22,13 +22,9 @@ const Help := preload("res://mods/ui/mod_help.gd")
 const ModUi := preload("res://mods/ui/mod_ui.gd")
 const Kit := preload("res://mods/ui/ui_kit.gd")
 const PlateControl := preload("res://mods/ui/ui_plate_control.gd")
-const Assets := preload("res://presentation/game_assets.gd")
 const InstallerArt := preload("res://installation/ui/installer_art.gd")
-const CONFIG_TITLED_AREA := Rect2(28, 19, 194, 66)
-const CONFIG_TILE_OFFSET := Vector2(220, 0)
 # CONFIG title ink begins at (45, 33); the live font has its own leading.
 const TITLE_ORIGIN := Vector2(43, 21)
-const Backdrop := preload("res://installation/ui/wave_backdrop.gd")
 
 var _rows: Array = []
 var _title_visible := true
@@ -362,38 +358,7 @@ func _text(parent: Control, caption: String, size := 26) -> Label:
 func _ready() -> void:
 	theme = Kit.make_theme(_font)
 	_help_chip = Help.for_surface(self, _font, help_settings)
-	var installed := Assets.ui_image(Assets.PATHS["config.background"])
-	if installed != null and installed.get_size() == Vector2(1920, 1080):
-		var bg := TextureRect.new()
-		bg.texture = installed
-		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(bg)
-		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		# CONFIG is baked into the installed sheet. Sample a clean repeat of the
-		# same pink/dot pattern before drawing the live MOD MENU title.
-		var clean := AtlasTexture.new()
-		clean.atlas = installed
-		clean.region = Rect2(CONFIG_TITLED_AREA.position + CONFIG_TILE_OFFSET, CONFIG_TITLED_AREA.size)
-		clean.filter_clip = true
-		var title_backdrop := TextureRect.new()
-		title_backdrop.name = "TitleBackdrop"
-		title_backdrop.texture = clean
-		title_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		title_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bg.add_child(title_backdrop)
-		title_backdrop.anchor_left = CONFIG_TITLED_AREA.position.x / 1920.0
-		title_backdrop.anchor_right = CONFIG_TITLED_AREA.end.x / 1920.0
-		title_backdrop.anchor_top = CONFIG_TITLED_AREA.position.y / 1080.0
-		title_backdrop.anchor_bottom = CONFIG_TITLED_AREA.end.y / 1080.0
-	else:
-		var bg := Backdrop.new()
-		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(bg)
-		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		# Keep the procedural fallback when the player's CONFIG art is absent.
-		(bg.material as ShaderMaterial).set_shader_parameter("band_a", Color("#b5e1f5"))
-		(bg.material as ShaderMaterial).set_shader_parameter("band_b", Color("#f6b8d1"))
+	Kit.add_menu_backdrop(self)
 	var header := Kit.title(_localized("title", tr("MOD MENU")))
 	add_child(header)
 	header.position = TITLE_ORIGIN

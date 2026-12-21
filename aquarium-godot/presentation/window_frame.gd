@@ -6,6 +6,7 @@ const SIDES := ["top", "bottom", "left", "right"]
 
 var _style := {}
 var _area := Rect2()
+var _decorations := Rect2()
 var _live := false
 
 
@@ -91,9 +92,10 @@ static func edge_rect(band: Rect2, game: Rect2, side: int, width: float) -> Rect
 	return Rect2()
 
 
-func configure(style: Dictionary, game := Rect2()) -> void:
+func configure(style: Dictionary, game := Rect2(), decoration_area := Rect2()) -> void:
 	_style = style
 	_area = game
+	_decorations = decoration_area
 	_live = game.has_area()
 	queue_redraw()
 
@@ -127,8 +129,9 @@ func _draw() -> void:
 				var source := Rect2(source_start + (band.position - bounds.position) / factor, band.size / factor)
 				draw_texture_rect_region(texture, band, source)
 		var panel: Texture2D = panels.get(SIDES[index])
-		if panel != null and minf(band.size.x, band.size.y) >= 14.0:
-			draw_texture_rect(panel, panel_rect(band, panel.get_size()), false)
+		var panel_area := band.intersection(_decorations) if _decorations.has_area() else band
+		if panel != null and minf(panel_area.size.x, panel_area.size.y) >= 14.0:
+			draw_texture_rect(panel, panel_rect(panel_area, panel.get_size()), false)
 		if _style.has("inner_edge"):
 			var rule := edge_rect(band, game, index, maxf(1.0, game.size.y * (3.0 / GAME.y)))
 			if rule.has_area():

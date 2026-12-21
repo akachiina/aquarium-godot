@@ -5,6 +5,7 @@ signal story_accessibility_changed
 ## and saves. Godot packs cannot be unmounted, so changes apply on restart.
 const Manifest := preload("res://mods/mod_manifest.gd")
 const Package := preload("res://mods/mod_package.gd")
+const BundleHistory := preload("res://mods/mod_bundle_history.gd")
 const Composition := preload("res://mods/mod_story_composition.gd")
 const Campaigns := preload("res://mods/mod_campaigns.gd")
 const InstallerLocale := preload("res://mods/ui/mod_installer_locale.gd")
@@ -57,13 +58,24 @@ func import_package(filename: String) -> Dictionary:
 	if DirAccess.dir_exists_absolute(target):
 		return Manifest.fail("This mod is already installed. Disable and remove it before replacing it.")
 	var pending := _root.path_join("import-%d" % OS.get_process_id())
+	var staged := _stage_package(source, distribution, pending)
+	if not staged.ok:
+		return staged
+	if DirAccess.make_dir_recursive_absolute(_root.path_join("packages")) != OK \
+			or DirAccess.rename_absolute(pending, target) != OK:
+		_discard(pending)
+		return Manifest.fail("Could not finish installing the mod.")
+	return {"ok": true, "id": manifest.id}
+
+
+func _stage_package(source: FileAccess, distribution: Dictionary, pending: String) -> Dictionary:
 	if DirAccess.dir_exists_absolute(pending) or DirAccess.make_dir_recursive_absolute(pending) != OK:
 		return Manifest.fail("Could not prepare a mod import folder.")
 	var packed := pending.path_join("content.pck")
 	if not Package.copy_member(source, distribution.pack, packed):
 		_discard(pending)
 		return Manifest.fail("Could not copy the mod pack.")
-	var check := Package.inspect_pack(packed, manifest)
+	var check := Package.inspect_pack(packed, distribution.manifest)
 	if not check.ok:
 		_discard(pending)
 		return check
@@ -79,36 +91,124 @@ func import_package(filename: String) -> Dictionary:
 		written = icon_file != null and icon_file.store_buffer(distribution.icon)
 		if icon_file != null:
 			icon_file.close()
-	if not written or DirAccess.make_dir_recursive_absolute(_root.path_join("packages")) != OK \
-			or DirAccess.rename_absolute(pending, target) != OK:
+	if not written:
 		_discard(pending)
-		return Manifest.fail("Could not finish installing the mod.")
-	return {"ok": true, "id": manifest.id}
+		return Manifest.fail("Could not finish staging the mod.")
+	return {"ok": true}
 
-## The app may ship ordinary mod ZIPs. Install once, never enable or
-## overwrite one, and remember deliberate removal on later boots.
+
+## Update only unchanged app-bundled packages before any pack is mounted.
+## An explicit removal or unknown third-party variant always wins.
 func seed_bundled_packages(directory := "res://bundled_mods") -> PackedStringArray:
 	var added := PackedStringArray()
-	if not _can_store or is_safe_mode() or FileAccess.file_exists(_marker()):
+	if _attempted or not _can_store or is_safe_mode() or FileAccess.file_exists(_marker()):
 		return added
 	var files := DirAccess.get_files_at(directory)
 	files.sort()
 	for filename: String in files:
 		if not filename.ends_with(".zip"):
 			continue
-		var source := directory.path_join(filename)
-		var packed := Package.inspect_zip(FileAccess.open(source, FileAccess.READ))
+		var source := FileAccess.open(directory.path_join(filename), FileAccess.READ)
+		var packed := Package.inspect_zip(source)
 		if not packed.ok:
 			continue
 		var id: String = packed.manifest.id
-		if bool(_state.get_value("bundled", id, false)):
+		if not _recover_bundle_swap(id):
 			continue
-		if DirAccess.dir_exists_absolute(_folder(id)):
-			_set_state("bundled", id, true)
-		elif import_package(source).ok:
-			_set_state("bundled", id, true)
+		var seen := _state.has_section_key("bundled", id)
+		var target := _folder(id)
+		if DirAccess.dir_exists_absolute(target):
+			if seen:
+				_update_bundle(source, packed)
+			else:
+				_set_state("bundled", id, true)
+		elif not seen and import_package(directory.path_join(filename)).ok:
+			var fingerprint := _bundle_fingerprint(target)
+			if not fingerprint.is_empty():
+				_set_state("bundled", id, fingerprint)
 			added.append(str(packed.manifest.title))
 	return added
+
+
+func _update_bundle(source: FileAccess, packed: Dictionary) -> void:
+	var id: String = packed.manifest.id
+	var target := _folder(id)
+	var current := _installed(id)
+	if not current.ok or Manifest.compare_versions(packed.manifest.version, current.version) <= 0:
+		return
+	var digest := _digest(id)
+	var fingerprint := _bundle_fingerprint(target, digest)
+	var recorded: Variant = _state.get_value("bundled", id, false)
+	var owned: bool = (recorded is String and recorded == fingerprint) \
+			or (recorded is bool and recorded and BundleHistory.matches(id, fingerprint))
+	if fingerprint.is_empty() or not owned:
+		return
+	var consent := str(_state.get_value("enabled", id, ""))
+	if not consent.is_empty() and consent != digest:
+		return
+	var pending := _root.path_join("bundle-next-" + id)
+	var backup := _root.path_join("bundle-previous-" + id)
+	if not _stage_package(source, packed, pending).ok:
+		return
+	var replacement := _bundle_fingerprint(pending)
+	var new_consent := "" if consent.is_empty() else replacement.get_slice(":", 0) + ":" + replacement.get_slice(":", 1)
+	if replacement.is_empty() or DirAccess.rename_absolute(target, backup) != OK:
+		_discard(pending)
+		return
+	if DirAccess.rename_absolute(pending, target) != OK \
+			or not _save_state({"bundled": {id: replacement}, "enabled": {id: new_consent}}):
+		_recover_bundle_swap(id)
+		return
+	_icons.erase(id)
+	_discard(backup)
+
+
+## Before the atomic state write, the backup is authoritative; afterwards,
+## the new fingerprint is. A stopped update is recovered before retrying.
+func _recover_bundle_swap(id: String) -> bool:
+	var pending := _root.path_join("bundle-next-" + id)
+	var backup := _root.path_join("bundle-previous-" + id)
+	var target := _folder(id)
+	if DirAccess.dir_exists_absolute(backup):
+		var installed := _bundle_fingerprint(target)
+		var recorded: Variant = _state.get_value("bundled", id, false)
+		if installed.is_empty() or not (recorded is String and recorded == installed):
+			if DirAccess.dir_exists_absolute(target) and not _discard(target):
+				return false
+			if DirAccess.rename_absolute(backup, target) != OK:
+				return false
+		elif not _discard(backup):
+			return false
+	return not DirAccess.dir_exists_absolute(pending) or _discard(pending)
+
+
+static func _bundle_fingerprint(folder: String, digest := "") -> String:
+	var dir := DirAccess.open(folder)
+	if dir == null or not dir.get_directories().is_empty():
+		return ""
+	var files := dir.get_files()
+	for file: String in files:
+		if dir.is_link(file):
+			return ""
+	var has_icon := files.has("icon.png")
+	if files.size() != (3 if has_icon else 2) or not files.has("manifest.json") or not files.has("content.pck"):
+		return ""
+	var manifest := folder.path_join("manifest.json")
+	var pack := folder.path_join("content.pck")
+	var icon := folder.path_join("icon.png")
+	var size := FileAccess.get_size(icon) if has_icon else 0
+	if has_icon and (size < 24 or size > Package.MAX_ICON_BYTES):
+		return ""
+	if digest.is_empty():
+		var a_size := FileAccess.get_size(manifest)
+		var b_size := FileAccess.get_size(pack)
+		if a_size < 1 or a_size > Manifest.MAX_BYTES or b_size < 1 or b_size > Package.MAX_PACK:
+			return ""
+		digest = FileAccess.get_sha256(manifest) + ":" + FileAccess.get_sha256(pack)
+	if digest.length() != 129:
+		return ""
+	var icon_digest := FileAccess.get_sha256(icon) if has_icon else "none"
+	return "" if icon_digest.is_empty() else digest + ":" + icon_digest
 
 
 ## Only the app supplies the stock reader. Published composition data is
@@ -483,7 +583,7 @@ func set_enabled(id: String, enabled: bool) -> bool:
 	return _set_state("enabled", id, digest)
 
 func remove_package(id: String) -> bool:
-	if not Manifest.valid_id(id) or _mounted.has(id) or not str(_state.get_value("enabled", id, "")).is_empty():
+	if not Manifest.valid_id(id) or not _can_store or not _recover_bundle_swap(id) or _mounted.has(id) or not str(_state.get_value("enabled", id, "")).is_empty():
 		return false
 	# Mod-owned data lives outside packages/ and is never removed here.
 	_icons.erase(id)
@@ -842,13 +942,19 @@ func _digest(id: String) -> String:
 	return a + ":" + b if not a.is_empty() and not b.is_empty() else ""
 
 func _set_state(section: String, key: String, value: Variant) -> bool:
+	return _save_state({section: {key: value}})
+
+
+func _save_state(changes: Dictionary) -> bool:
 	if not _can_store or DirAccess.make_dir_recursive_absolute(_root) != OK:
 		return false
 	var next := ConfigFile.new()
 	for group: String in _state.get_sections():
 		for field: String in _state.get_section_keys(group):
 			next.set_value(group, field, _state.get_value(group, field))
-	next.set_value(section, key, value)
+	for section: String in changes:
+		for key: String in changes[section]:
+			next.set_value(section, key, changes[section][key])
 	var destination := _root.path_join("state.cfg")
 	var temp := destination + ".partial"
 	if next.save(temp) != OK or DirAccess.rename_absolute(temp, destination) != OK:

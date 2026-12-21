@@ -63,6 +63,7 @@ const GAME_ROOT := "user://game"
 @onready var _diagnostics := preload("res://diagnostics/performance_tools.gd").new()
 var _screen: Control
 var _window_frame: FrameHost
+var _window_frame_ready := false
 var _mods: ModRuntime
 var _mod_ui_sounds: UiSounds
 var _bundled_offer := PackedStringArray()
@@ -149,6 +150,7 @@ func _setup(message: String = "", blocker := "", repair_title := false) -> void:
 
 
 func _boot() -> void:
+	_window_frame_ready = false
 	_diagnostics.mark(&"boot_begin")
 	# A completed install or repair can replace atlases and fonts used by the kit.
 	ModUiBases.release()
@@ -191,6 +193,9 @@ func _boot() -> void:
 	if _screen != cover:
 		return
 	_diagnostics.mark(&"boot_menus_prepared")
+	# A frame may derive its artwork from the same source as TITLE.
+	# Let essential interface textures finish before evaluating the saved style.
+	_window_frame_ready = true
 	_show_publisher(true)
 
 
@@ -631,19 +636,10 @@ func _open_title_action(id: String) -> void:
 func _show_mod_page(contents: Control, back_action: Callable) -> void:
 	var page := ModSettingsShell.new()
 	page.back_requested.connect(back_action)
-	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	page.add_theme_constant_override("separation", 12)
-	page.theme = ModKit.make_theme(UiFont.menu_font(GAME_ROOT))
-	var back := ModKit.tab(ModUiLocale.text("aquarium.mod_menu.back", tr("BACK")), page.back_requested.emit, _play_mod_ui_sound, false, true)
-	page.add_child(back)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.follow_focus = true
-	page.add_child(scroll)
-	contents.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(contents)
+	page.setup(contents, UiFont.menu_font(GAME_ROOT),
+		ModUiLocale.text("aquarium.mod_menu.package_settings", tr("Settings")),
+		ModUiLocale.text("aquarium.mod_menu.back", tr("BACK")), _play_mod_ui_sound)
 	_show(page)
-	back.grab_focus()
 
 
 func _refresh_mod_menu(menu: Control) -> void:
@@ -1676,7 +1672,7 @@ func _show(screen: Control, keep_menu_voice := false) -> void:
 
 
 func _sync_window_frame() -> void:
-	var style := _mods.window_frame_style() if _mods != null and is_instance_valid(_screen) \
+	var style := _mods.window_frame_style() if _window_frame_ready and _mods != null and is_instance_valid(_screen) \
 		and not has_node("PanicCover") and _screen.scene_file_path != InstallScreen.resource_path else {}
 	if _window_frame == null and not style.is_empty():
 		_window_frame = FrameHost.new()

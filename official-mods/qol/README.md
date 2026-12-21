@@ -22,7 +22,7 @@ python3 tools/mod_sdk/package_mod.py --manifest official-mods/qol/manifest.json 
   --pck /tmp/aquarium-qol.pck --icon official-mods/qol/icon.png --out /tmp/aquarium-qol.zip
 ```
 
-Import the ZIP like any other mod, or supply it to the port export helper with `--bundled-mod`. Bundling does not overwrite an existing installation or reinstall a removed package.
+Import the ZIP like any other mod, or supply it to the port export helper with `--bundled-mod`. App updates replace an unchanged bundled copy before mods load, without changing whether it is enabled or touching its settings. They do not reinstall removed packages or overwrite unrecognized copies. To update a separately installed copy, disable it, restart, remove only its package, then import the new ZIP and restart after enabling it. Settings are kept.
 
 No original game assets are included. See [Origins](ORIGINS.md) for the frame resources read from your local installation.
 

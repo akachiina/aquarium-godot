@@ -44,8 +44,6 @@ func run() -> void:
 	if logo != null:
 		logo.convert(Image.FORMAT_RGBA8)
 		padded.blit_rect(logo, Rect2i(Vector2i.ZERO, logo.get_size()), Vector2i(43, 61))
-	check(logo != null and padded.save_png(system.path_join("title_logo.png")) == OK,
-		"The original logo crop, padded like an atlas, is supplied separately from the package")
 	var runtime := Runtime.new(directory, game)
 	for i in args.size():
 		var id: String = [SettingsPage, Provider][i]
@@ -64,7 +62,7 @@ func run() -> void:
 		return
 	root.add_child(config)
 	var strip := config.find_child("QoLSections", true, false) as HBoxContainer
-	check(strip != null and strip.get_child_count() == 5, "Five settings sections share one selector")
+	check(strip != null and strip.get_child_count() == 4, "Four settings sections share one selector")
 	if strip != null:
 		for i in strip.get_child_count():
 			var button := strip.get_child(i) as Button
@@ -75,6 +73,11 @@ func run() -> void:
 					"Selecting a section keeps exactly one active state")
 	_press(config, "Frames")
 	_press(config, "Theme")
+	check(runtime.window_frame_style().is_empty(), "Theme waits while original artwork is unavailable")
+	check(logo != null and padded.save_png(system.path_join("title_logo.png")) == OK,
+		"The original logo crop, padded like an atlas, is supplied separately from the package")
+	check(runtime.window_frame_style().get("panels", {}).size() == 4,
+		"Theme recovers without reselecting or restarting when the source becomes available")
 	var picker := _find(config, func(node: Node) -> bool: return node is OptionButton) as OptionButton
 	check(picker != null and picker.item_count == 2, "One list contains all QoL themes plus another mod")
 	if picker != null:

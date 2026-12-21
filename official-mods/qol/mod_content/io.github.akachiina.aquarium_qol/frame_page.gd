@@ -12,11 +12,9 @@ static func register(api: RefCounted) -> bool:
 	var owner: WeakRef = weakref(api)
 	var cache := {}
 	return api.register_window_frame(TITLE_ART, THEMES[TITLE_ART][0], func() -> Dictionary:
-		# Build only on selection, then share the textures between preview and live frame.
-		if not cache.has("style"):
-			var io: RefCounted = owner.get_ref()
-			cache.style = NativeFrame.style(io) if io != null else {}
-		return cache.style)
+		# Build only on selection, then share matching textures between preview and live frame.
+		var io: RefCounted = owner.get_ref()
+		return NativeFrame.style(io, cache) if io != null else {})
 
 
 static func make(api: RefCounted, jp: bool, read_prefs: Callable, commit: Callable, effective: Callable,

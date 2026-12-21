@@ -15,18 +15,28 @@ const STAR_BLUE := Rect2i(394, 50, 21, 25)
 const STAR_PINK := Rect2i(75, 65, 20, 25)
 
 
-static func style(api: RefCounted) -> Dictionary:
+static func style(api: RefCounted, cache := {}) -> Dictionary:
+	var source: Texture2D = api.load_texture("original:title.logo")
+	if source == null:
+		# A startup or a repair may not have made the source available yet.
+		# An empty lookup must not disable the theme for the rest of the session.
+		return {}
 	var plate: Texture2D = api.load_texture("port:installer/checkwindow.png")
+	var logo_id := source.get_instance_id()
+	var plate_id := plate.get_instance_id() if plate != null else 0
+	if cache.get("logo_id") == logo_id and cache.get("plate_id") == plate_id:
+		return cache.style
 	var rule := Color.TRANSPARENT
 	if plate != null and Vector2i(plate.get_size()) == Vector2i(840, 380):
 		rule = plate.get_image().get_pixel(420, 53)
-	var logo := _title_image(api)
-	return _title_art(logo, rule) if logo != null else {}
+	var logo := _title_image(source)
+	var built := _title_art(logo, rule) if logo != null else {}
+	cache.merge({"logo_id": logo_id, "plate_id": plate_id, "style": built}, true)
+	return built
 
 
-static func _title_image(api: RefCounted) -> Image:
-	var source: Texture2D = api.load_texture("original:title.logo")
-	if source == null or source.get_width() > 2048 or source.get_height() > 2048:
+static func _title_image(source: Texture2D) -> Image:
+	if source.get_width() > 2048 or source.get_height() > 2048:
 		return null
 	var raw := source.get_image()
 	if raw == null or raw.is_empty():

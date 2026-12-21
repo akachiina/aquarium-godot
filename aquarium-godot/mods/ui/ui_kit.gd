@@ -11,6 +11,10 @@ const UiType := preload("res://presentation/ui_type.gd")
 const PlateGlow := preload("res://presentation/plate_glow.gd")
 const DialogButton := preload("res://presentation/dialog_button_style.gd")
 const ConfirmPlate := preload("res://mods/ui/confirmation_plate.gd")
+const Assets := preload("res://presentation/game_assets.gd")
+const Backdrop := preload("res://installation/ui/wave_backdrop.gd")
+const CONFIG_TITLED_AREA := Rect2(28, 19, 194, 66)
+const CONFIG_TILE_OFFSET := Vector2(220, 0)
 
 const PINK := Color("#f283aa")
 const ROSE := Color("#b14370")
@@ -37,6 +41,43 @@ const PLATE_TABS := {
 	true: {"selected": "sysbtn.white", "normal": "sysbtn.white", "size": Vector2(120, 46), "baseline": 32.0,
 		"role": "system", "pad": 6.0},
 }
+
+## Use the installed CONFIG artwork without its baked title on host mod pages.
+static func add_menu_backdrop(parent: Control) -> void:
+	var installed := Assets.ui_image(Assets.PATHS["config.background"])
+	if installed != null and installed.get_size() == Vector2(1920, 1080):
+		var bg := TextureRect.new()
+		bg.texture = installed
+		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bg.name = "MenuBackdrop"
+		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		parent.add_child(bg)
+		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		# CONFIG is baked into the installed sheet. Sample a clean repeat of the
+		# same pink/dot pattern before drawing the live MOD MENU title.
+		var clean := AtlasTexture.new()
+		clean.atlas = installed
+		clean.region = Rect2(CONFIG_TITLED_AREA.position + CONFIG_TILE_OFFSET, CONFIG_TITLED_AREA.size)
+		clean.filter_clip = true
+		var title_backdrop := TextureRect.new()
+		title_backdrop.name = "TitleBackdrop"
+		title_backdrop.texture = clean
+		title_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		title_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bg.add_child(title_backdrop)
+		title_backdrop.anchor_left = CONFIG_TITLED_AREA.position.x / 1920.0
+		title_backdrop.anchor_right = CONFIG_TITLED_AREA.end.x / 1920.0
+		title_backdrop.anchor_top = CONFIG_TITLED_AREA.position.y / 1080.0
+		title_backdrop.anchor_bottom = CONFIG_TITLED_AREA.end.y / 1080.0
+	else:
+		var bg := Backdrop.new()
+		bg.name = "MenuBackdrop"
+		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		parent.add_child(bg)
+		bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		# Keep the procedural fallback when the player's CONFIG art is absent.
+		(bg.material as ShaderMaterial).set_shader_parameter("band_a", Color("#b5e1f5"))
+		(bg.material as ShaderMaterial).set_shader_parameter("band_b", Color("#f6b8d1"))
 
 static func plate(fill: Color, radius: int, outline := Color.TRANSPARENT, width := 0) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
