@@ -22,7 +22,7 @@ the MOD menu, enable it and restart when prompted. The scaffolder refuses
 to overwrite existing projects and does not copy caches or build output.
 
 See the [public API](../../docs/modding-preview.md) and the
-[UI author guide](UI_AUTHORING.md).
+[UI author guide](UI_AUTHORING.md). The independent [AQUARIUM QoL mod](https://github.com/akachiina/aquarium-godot/tree/main/official-mods/qol) uses the same packager and experimental public contracts.
 
 Example manifest (the entry script is relative to the mod namespace):
 

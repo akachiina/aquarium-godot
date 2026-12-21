@@ -15,6 +15,7 @@ signal system_requested(command: int, pressed: bool)
 signal suspend_requested
 signal slot_requested(slot: int, save: bool, edge: bool)
 
+const Feedback := preload("res://presentation/feedback_events.gd")
 const PerfCapture := preload("res://diagnostics/performance_capture.gd")
 
 const Assets := preload("res://presentation/game_assets.gd")
@@ -119,10 +120,16 @@ var _interface_hidden := false
 const GESTURE_DISTANCE := 60.0 # pixels the right button must travel to be a gesture (not measured in the original)
 var _gesture_from := Vector2(-1e9, -1e9)
 var _touch := TouchGestures.new()
+## Optional effective policy from the host. Empty leaves native input untouched.
+var mod_touch_policy := Callable()
+var _touch_policy := preload("res://story/touch_policy.gd").new()
+var _hold_ms := 450
+var _hold_indicator: Node2D
 ## HideMenu / ShowMenu (the engine variable メニュー表示): while hidden the system bar is gone and only the keys and
 ## clicks that go on with the story answer.
 var _menu_hidden := false
 var _message := Message.new()
+var _reading_palette := "original"
 var _message_instant := true # the next drawing shows the window without animating it
 var _speed_mode := ""
 var _skip_scope := "" # "", "viewed" or "all": what a command forced on skipping
@@ -209,6 +216,7 @@ func setup(assets: Assets, settings: Settings, language: String, saves: Saves, u
 	$Audio.setup(assets.root, settings)
 	_lookahead = Lookahead.new(_visuals, $Audio, _dialogue.glyphs, ink_of)
 	_stage.sound_requested.connect($Audio.play_effect)
+	_stage.authored_feedback.connect(_authored_feedback)
 	_stage.script_voice_requested.connect($Audio.play_voice)
 	_stage.loop_requested.connect($Audio.play_loop)
 	_stage.fade_out_requested.connect($Audio.fade_out)
@@ -220,7 +228,7 @@ func setup(assets: Assets, settings: Settings, language: String, saves: Saves, u
 	move_child(_view, 0)
 	add_child(_message)
 	move_child(_message, 1)
-	_message.setup(_paint_box, _paint_text)
+	_message.setup(_paint_box, _paint_text, _paint_box_marks)
 	_saves = saves
 	if not _choice.setup(assets.root, _font):
 		return false
@@ -288,7 +296,7 @@ func _ready() -> void:
 	$SaveMenu.mode_selected.connect(save_menu_feedback.emit)
 	$SaveMenu.visibility_changed.connect(_save_menu_visibility_changed)
 	$Audio.voice_started.connect(_on_voice_started)
-	$Backlog.voice_requested.connect($Audio.play_voice)
+	$Backlog.voice_requested.connect(_backlog_voice)
 	$Backlog.visibility_changed.connect(_backlog_visibility_changed)
 	$Backlog.jump_requested.connect(_backlog_jump)
 	$Backlog.system_requested.connect(_on_backlog_system)
@@ -297,10 +305,13 @@ func _ready() -> void:
 		$Backlog.mod_surfaces = mod_surfaces
 		_choice.configure_mod_view(mod_surfaces)
 		_message.configure_mod_backdrop(mod_surfaces)
+		_refresh_reading_palette()
 		$Backlog.mod_action_gate = func() -> bool: return not _stage.input_locked
 		_mount_mod_shortcuts()
 	_sync_message_icons()
 	_sync_line_rules()
+	if (OS.has_feature("android") or OS.has_feature("ios")) and mod_touch_policy.is_valid():
+		$Panels.set_touch_layout(mod_touch_policy.call())
 	if begin_on_ready and _runner.lines.is_empty():
 		_begin()
 
@@ -601,7 +612,7 @@ func _begin_reveal() -> void:
 
 
 func _update_processing() -> void:
-	set_process(_stage.animating() or _stage.pulsing() or _message.moving() or _dialogue.moving() \
+	set_process(_touch_policy.pending() or _stage.animating() or _stage.pulsing() or _message.moving() or _dialogue.moving() \
 		or (_rule_fading and _line_rules_visible()) \
 		or not _speed_mode.is_empty() or _line_advances_itself() or waiting or _voice_pending or _lookahead.busy() \
 		or _title_pending or not previous_info.is_empty())
@@ -639,6 +650,7 @@ func _finish_line() -> void:
 
 
 func _process(delta: float) -> void:
+	_tick_touch_hold()
 	# A screen held for something has nothing else to do with its frame.
 	_lookahead.work(HELD_WORK_USEC if waiting else WORK_USEC)
 	if waiting:
@@ -856,13 +868,14 @@ func _input(event: InputEvent) -> void:
 			$Confirmation.answer(false)
 			viewport.set_input_as_handled()
 		return
-	if _mod_shortcuts != null and _route_mod_shortcuts(event):
+	if _mod_shortcuts != null and not _touch_policy.reserved and _route_mod_shortcuts(event):
 		return # Let ordinary Godot GUI input reach the slot, not the story.
 	if event.device == InputEvent.DEVICE_ID_EMULATION and not (event is InputEventMouseMotion and $SaveMenu.visible):
 		viewport.set_input_as_handled()
 		return
 	if event is InputEventScreenTouch and event.canceled:
 		_choice.cancel_contact(event.index)
+		_clear_touch_policy()
 		_touch.cancel()
 		if not covered():
 			$Panels.handle_event(event)
@@ -872,6 +885,7 @@ func _input(event: InputEvent) -> void:
 			(event is InputEventScreenTouch and event.pressed)
 			or (event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT])
 			or event.is_action_pressed("ui_accept")):
+		_clear_touch_policy()
 		_stage.click()
 		_refresh_stage()
 		if not _stage.busy() and not _trailing:
@@ -884,12 +898,49 @@ func _input(event: InputEvent) -> void:
 			or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag
 			or event is InputEventJoypadButton):
 		_choice.cancel_contact()
+		_clear_touch_policy()
 		_touch.cancel()
 		viewport.set_input_as_handled()
 		return
-	var slot := -1 if covered() else _touch.feed(event)
+	var touch_event := event is InputEventScreenTouch or event is InputEventScreenDrag
+	var panels = $Panels
+	if panels.adapted_touch() and (event is InputEventMouse or event is InputEventKey \
+			or event is InputEventJoypadButton or event is InputEventJoypadMotion):
+		# A real device change cancels the pending touch; emulated mouse is filtered above.
+		if not (event is InputEventJoypadMotion and absf(event.axis_value) < 0.25):
+			panels.set_touch_layout({})
+			if _touch_policy.reserved:
+				_touch_policy.finger = -1
+				if is_instance_valid(_hold_indicator):
+					_hold_indicator.hide()
+	var hold_to_reveal := false
+	var dialogue_only := false
+	var logical := Vector2.ZERO
+	var now := 0
+	var hold_ms := 450
+	var captured := false
+	if touch_event and not covered() and (mod_touch_policy.is_valid() or panels.adapted_touch() or not _touch_policy.contacts.is_empty()):
+		var policy: Dictionary = mod_touch_policy.call() if mod_touch_policy.is_valid() else {}
+		if event is InputEventScreenTouch and event.pressed:
+			panels.set_touch_layout(policy)
+		hold_to_reveal = policy.get("panel_reveal", "native") == "hold"
+		dialogue_only = policy.get("advance", "native") == "dialogue_only"
+		hold_ms = clampi(int(policy.get("hold_ms", 450)), 200, 2000)
+		if hold_to_reveal or dialogue_only or panels.adapted_touch() or not _touch_policy.contacts.is_empty():
+			logical = make_input_local(event).position * SCREEN / size
+			now = Time.get_ticks_msec()
+			captured = _touch_policy.feed(event, logical, now)
+			if captured and _touch_policy.pending() and (not hold_to_reveal or \
+					$Panels.closed_touch_rail(logical) != _touch_policy.rail):
+				_touch_policy.finger = -1
+			if captured and not _touch_policy.pending() and is_instance_valid(_hold_indicator):
+				_hold_indicator.hide()
+	var slot := -1 if covered() else _touch.feed(event, Time.get_ticks_msec() / 1000.0, panels.shorter_flicks())
 	if slot >= 0 and not _interface_hidden and not bool(_settings.value("disable_touch_gestures", false)):
 		run_command(touch_command(slot))
+	if captured:
+		viewport.set_input_as_handled()
+		return
 	if _interface_hidden:
 		if event.is_action_pressed("ui_accept") or event.is_action_pressed("ui_cancel") \
 				or (event is InputEventScreenTouch and event.pressed) \
@@ -902,7 +953,7 @@ func _input(event: InputEvent) -> void:
 			queue_redraw()
 			viewport.set_input_as_handled()
 		return
-	if _menu_hidden and not _advances(event) and (cancel_action or event is InputEventKey or event is InputEventMouseButton \
+	if _menu_hidden and not _advances(event) and not (dialogue_only and _touch_policy.released_tap) and (cancel_action or event is InputEventKey or event is InputEventMouseButton \
 			or event is InputEventScreenTouch or event is InputEventJoypadButton):
 		viewport.set_input_as_handled()
 		return
@@ -943,7 +994,20 @@ func _input(event: InputEvent) -> void:
 	if _choice.visible and _choice.owns_contact() and _choice_contact(event):
 		viewport.set_input_as_handled()
 		return
-	if $Panels.handle_event(event):
+	if hold_to_reveal and event is InputEventScreenTouch and event.pressed and not _menu_hidden:
+		var rail: int = $Panels.closed_touch_rail(logical)
+		if rail != 0:
+			# An edge in a multi-finger sequence must not open the rail or advance a line.
+			_touch_policy.begin(event.index, logical, now, rail)
+			if _touch_policy.reserved:
+				_touch.claim()
+			if _touch_policy.pending():
+				_hold_ms = hold_ms
+				_tick_touch_hold(now)
+				_update_processing()
+			viewport.set_input_as_handled()
+			return
+	if $Panels.handle_event(event, hold_to_reveal):
 		if event is InputEventScreenTouch and event.pressed:
 			_touch.claim()
 		viewport.set_input_as_handled()
@@ -968,9 +1032,71 @@ func _input(event: InputEvent) -> void:
 		_open_backlog()
 		viewport.set_input_as_handled()
 		return
+	# Give a gesture time to become a drag before treating it as a request to advance.
+	if (dialogue_only or panels.adapted_touch()) and touch_event and not _choice.visible:
+		if event is InputEventScreenTouch:
+			var allowed := not dialogue_only or _touch_dialogue_allows(logical)
+			if event.pressed and allowed:
+				_touch_policy.begin(event.index, logical, now)
+			elif not event.pressed and slot < 0 and _touch_policy.released_tap and allowed:
+				_advance_from_input(event)
+			viewport.set_input_as_handled()
+		return
 	if _advances(event):
 		_advance_from_input(event)
 		viewport.set_input_as_handled()
+
+
+func _touch_dialogue_allows(point: Vector2) -> bool:
+	if not Rect2(Vector2.ZERO, SCREEN).has_point(point):
+		return false
+	# Boxless lines/transition waits must remain reachable when there is no box to tap.
+	return not _stage.window or _message.alpha <= 0.0 or Message.BACKDROP_RECT.has_point(point)
+
+
+func _draw_hold_indicator() -> void:
+	var radius := 23.0
+	_hold_indicator.draw_circle(Vector2.ZERO, radius, Color(0.26, 0.16, 0.23, 0.62), true, -1.0, true)
+	_hold_indicator.draw_arc(Vector2.ZERO, radius, 0.0, TAU, 48, Color.WHITE, 3.0, true)
+	var end := -PI / 2.0 + TAU * _touch_policy.progress(Time.get_ticks_msec(), _hold_ms)
+	_hold_indicator.draw_arc(Vector2.ZERO, radius, -PI / 2.0, end, 48, Color("#f584ab"), 5.0, true)
+
+
+func _tick_touch_hold(now := -1) -> void:
+	if not _touch_policy.pending():
+		return
+	if covered() or _stage.input_locked or _interface_hidden or _menu_hidden \
+			or $Panels.closed_touch_rail(_touch_policy.point) != _touch_policy.rail:
+		_touch_policy.finger = -1
+		if is_instance_valid(_hold_indicator):
+			_hold_indicator.hide()
+		return
+	if now < 0:
+		now = Time.get_ticks_msec()
+	if _touch_policy.progress(now, _hold_ms) >= 1.0:
+		$Panels.reveal_touch_rail(_touch_policy.rail, _touch_policy.point)
+		Feedback.publish("interface", "panel_reveal")
+		_touch.claim()
+		_touch_policy.finger = -1 # retain capture until release
+		if is_instance_valid(_hold_indicator):
+			_hold_indicator.hide()
+		return
+	if not is_instance_valid(_hold_indicator):
+		_hold_indicator = Node2D.new()
+		_hold_indicator.z_index = 10
+		_hold_indicator.draw.connect(_draw_hold_indicator)
+		add_child(_hold_indicator)
+	var p: Vector2 = _touch_policy.start.clamp(Vector2(30, 30), SCREEN - Vector2(30, 30))
+	_hold_indicator.position = p * size / SCREEN
+	_hold_indicator.scale = size / SCREEN
+	_hold_indicator.show()
+	_hold_indicator.queue_redraw()
+
+
+func _clear_touch_policy() -> void:
+	_touch_policy.clear()
+	if is_instance_valid(_hold_indicator):
+		_hold_indicator.hide()
 
 
 func _advance_from_input(event: InputEvent) -> void:
@@ -1035,6 +1161,7 @@ func confirm_action(sequence: int, preference: String, option: int, action: Call
 
 
 func _answer_confirmation(yes: bool, skip: bool) -> void:
+	Feedback.publish("interface", "confirm" if yes else "back")
 	var action := _confirm_action
 	_confirm_action = Callable()
 	if yes:
@@ -1118,6 +1245,7 @@ func _answer(option: int) -> void:
 		return
 	var coming: Array = [] if step.kind == "stop" else \
 		Runner.pictures_of(_runner.picture(), step.cues + step.get("line", {}).get("after", []))
+	Feedback.publish("interface", "confirm")
 	_when_ready(coming, func() -> void:
 		var asked: String = _runner.choice.id
 		var scene := _runner.scene_name()
@@ -1154,6 +1282,8 @@ func _show_speed_bar() -> void:
 
 ## Plays the way to the runner's new line. Skipping shows the final screen instead.
 func _present(step: Dictionary) -> void:
+	if step.get("kind") == "line" and optional_story_feedback_allowed():
+		Feedback.publish("lifecycle", "story_live")
 	if mod_event.is_valid() and step.kind in ["line", "choice"]:
 		var record: Dictionary = step.get(step.kind, {})
 		mod_event.call_deferred(step.kind, {"scene": _runner.scene_name(), "beat": str(record.get("id", "")), "locale": _runner.language})
@@ -1242,6 +1372,7 @@ func _show_current(complete := false, loaded := false, info := "") -> void:
 
 
 func _show_now(loaded: bool) -> void:
+	Feedback.publish("lifecycle", "cancel_story")
 	$Audio.prepare([{"voice": _line().get("voice", ""), "cues": []}, _loops_of(_runner.picture())])
 	_enter_line()
 	$Audio.stop_voice() # a load or a jump cuts whatever was kept
@@ -1423,8 +1554,34 @@ func _skips_viewed_only() -> bool:
 	return _settings.value("skip_mode") == 279
 
 
+func optional_story_feedback_allowed() -> bool:
+	return not replay and _speed_mode != "skip_speed" and not covered() and not _unshown \
+		and is_inside_tree() and is_visible_in_tree()
+
+
+func apply_accessibility(options: Dictionary) -> void:
+	_dialogue.reading_scale = options.get("text_scale", 1.0)
+	_reading_palette = options.get("reading_palette", "dark" if options.get("reading_plate", false) else "original")
+	_refresh_reading_palette()
+	if _view != null:
+		_view.reduce_motion = options.get("reduce_motion", false)
+		_view.reduce_flashes = options.get("reduce_flashes", false)
+		_view.refresh(size)
+	_rule_alpha.clear()
+	queue_redraw()
+
+
+func _authored_feedback(action: String, detail: Dictionary) -> void:
+	if action == "sound_effect" and not $Audio.has_prepared_effect(detail.get("id", "")):
+		return
+	if optional_story_feedback_allowed():
+		Feedback.publish("story", action, detail)
+
+
 func _set_speed_mode(key: String) -> void:
 	_speed_mode = key
+	if key == "skip_speed":
+		Feedback.publish("lifecycle", "cancel_story")
 	if key != "skip_speed":
 		_skip_scope = ""
 		_hold_skip = false
@@ -1442,6 +1599,7 @@ func _set_speed_mode(key: String) -> void:
 
 
 func _on_control_pressed(sequence: int) -> void:
+	Feedback.publish("interface", "activate")
 	match sequence:
 		3:
 			_interface_hidden = true
@@ -1877,6 +2035,11 @@ func _on_save_menu_system(sequence: int) -> void:
 
 
 ## The system bar of the backlog: SAVE and LOAD open the menu over the story, the rest are the save menu's.
+func _backlog_voice(voice: String, character: int) -> void:
+	Feedback.publish("interface", "activate")
+	$Audio.play_voice(voice, character)
+
+
 func _on_backlog_system(index: int, play_select := true) -> void:
 	match index:
 		0, 1:
@@ -1911,6 +2074,7 @@ func _notification(what: int) -> void:
 
 
 func _interrupt_input() -> void:
+	_clear_touch_policy()
 	_mod_touch_index = -1
 	_mod_mouse_down = false
 	_choice.cancel_contact()
@@ -1996,8 +2160,21 @@ func _paint_box(canvas: CanvasItem) -> void:
 		return
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
 	if not _message.has_mod_backdrop():
+		var opacity := float(_settings.value("textbox_opacity")) / 100.0
 		_message_window.draw_page(canvas, _message_window.first_page(0), Vector2(0, 720),
-			_message.backdrop_opacity(float(_settings.value("textbox_opacity")) / 100.0))
+			_message.backdrop_opacity(opacity))
+
+
+func _refresh_reading_palette() -> void:
+	var palette := "original" if _message.has_mod_backdrop() else _reading_palette
+	_dialogue.set_reading_palette(palette)
+	_message.set_backdrop_palette(palette != "original", DialogueView.reading_colors(palette).background)
+
+
+func _paint_box_marks(canvas: CanvasItem) -> void:
+	if _font == null or _line().is_empty() or _unshown or not _stage.window:
+		return
+	canvas.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
 	if _viewed_line and _message_icons != null and int(_settings.value("option_167")) == 167:
 		_message_icons.draw_viewed(canvas)
 
@@ -2014,7 +2191,8 @@ func _paint_text(canvas: CanvasItem) -> void:
 		return
 	if _line_rules_visible():
 		for row: int in _rule_alpha:
-			var origin := _rule_origin + Vector2(0, _dialogue.body_row_spacing() * row)
+			var origin := _rule_origin + Vector2(0, _dialogue.body_row_spacing() * row \
+				+ _dialogue.dialogue_baseline() - _dialogue.DIALOGUE_TEXT.y)
 			_message_window.draw_page(canvas, _rule_page, origin, _rule_alpha[row])
 	_dialogue.paint(canvas, _line().stage.window)
 	if not _notice.is_empty():

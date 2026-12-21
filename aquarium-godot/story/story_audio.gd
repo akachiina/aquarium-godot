@@ -409,6 +409,10 @@ func seek_voice(milliseconds: int) -> void:
 		$Voice.seek(milliseconds / 1000.0)
 
 
+func has_prepared_effect(id: String) -> bool:
+	return _effects.get(id) != null
+
+
 ## One-shot sounds overlap, each on its own player.
 func play_effect(sound: String, volume := 100) -> void:
 	var stream: AudioStream = _effects.get(sound)

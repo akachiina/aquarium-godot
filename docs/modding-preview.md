@@ -345,3 +345,170 @@ For granular story operations, dependent campaigns, explicit precedence, compati
 patches and replay protection, see [Composing native story edits](mod-composition.md).
 
 The [mod settings UI](mod-ui-kit.md) documents the 0.7 footer and notice lifecycle.
+
+### Presentation surfaces (experimental)
+
+Probe `mod.surfaces`, then use `api.target_ids()` and `api.describe(id)` to
+discover the targets this host and your declared dependencies expose. A
+description lists the contract version and its supported properties, slots,
+and actions. A target is not a node path or access to game internals.
+
+- `api.extend(target, operation, factory)` adds a control to a slot.
+  Contributions are ordered by resolved mod order, then operation ID.
+- `api.patch(target, operation, properties)` changes only the described
+  properties. Different properties and identical proposed values compose.
+- `api.replace(target, operation, factory, slots)` supplies a view where the
+  target supports replacement. List the child slots you want to keep.
+  The host still owns the relevant game state and built-in actions.
+- `api.publish_slot(name)` lets your declared dependents extend
+  `<your-mod-id>/<name>`. Mount their controls into a container with
+  `api.mount_slot(name, container, data)` after activation.
+
+Register operations during activation, with an ID unique to your mod.
+A factory is a `Callable(context)` returning a fresh, unparented
+`Control`, or a `PackedScene` whose root can implement
+`configure_mod_surface(context)`. The context includes `target`, `version`,
+`properties` and any target-specific `data` or `actions`. The owner of
+the screen also owns the created nodes. An unresolved competing patch
+or replacement falls back to the native implementation until resolved
+in MOD MENU.
+
+### CONFIG pages and story touch policy (experimental)
+
+Use `api.capabilities()` to discover `ui.config_pages` and
+`story.touch_policy`. Both are version 1 experimental contracts under API
+0.7; always probe before calling them on earlier 0.7 builds.
+
+- Call `api.register_config_page("Short name", make_page)` during activation.
+  Each package can contribute one page. The host calls the factory with
+  `{"language": "en" | "jp", "host_restore": bool}` and expects a new,
+  unparented `Control`.
+  Parent your controls inside it; the host owns the surrounding CONFIG
+  surface, focus, Back action and page lifetime. Use the UI Kit for
+  controls, and keep configuration in the mod's data. Pass a no-argument
+  callback as the fourth argument (after version `1`) when the host advertises
+  `ui.config_restore` to opt into CONFIG's
+  header Restore. It uses the native reset confirmation but calls only the
+  selected provider; return `true` after saving defaults to rebuild that page.
+  If `host_restore` is false, supply your own control if desired. Stock CONFIG
+  Restore still resets only the current stock page. With multiple suppliers
+  the host groups their pages under one MODS tab, in resolved load order.
+- Call `api.register_story_touch_policy("local_operation_id", read_policy)`.
+  The selected reader returns a dictionary: `panel_reveal` is `"native"`
+  or `"hold"`, `hold_ms` defaults to 450 and is bounded to 250–1200 ms,
+  and `advance` is `"native"` or `"dialogue_only"`. Omitted or invalid
+  fields use the native policy. The reader runs from the input path: read
+  in-memory preferences only, with no IO, side effects or per-event setup.
+  If the host advertises the experimental `story.touch_layout` capability,
+  the same reader also accepts `touch_targets: "roomy"` for expanded hit areas
+  and shorter flick shortcuts, and `panel_size: "large"` to moderately enlarge
+  the original panel artwork and controls in place for touch. The fitted game
+  viewport and stock rails remain unchanged for mouse, keyboard, and controller.
+  The options are independent. Older experimental `hand` and `panel_layout`
+  fields are ignored.
+
+### Optional window frames
+
+Experimental capability: `presentation.window_frames`. A frame is painted
+only in the four margins outside the fitted 16:9 game, without an extra
+viewport. No frame is painted when the game already uses the entire area.
+The vanilla choice restores the host's display settings. The installer
+and panic cover keep their own window behavior.
+
+A theme pack doesn't need to claim control of the window. Register a short
+local identifier and a lazy style function during activation. For example,
+create a mod with `new_mod.py --id test.window_frame.provider --title "Reef"
+reef-frame` and use this entry script:
+
+```gdscript
+extends RefCounted
+
+func activate(api: RefCounted) -> bool:
+	return "presentation.window_frames" in api.capabilities() and api.register_window_frame(
+		"reef", "Reef", func() -> Dictionary: return {"color": Color("#247570")})
+```
+
+- A style can also supply `"panels": {"left": spine_texture, "right": emblem_texture}`.
+  Use any of `top`, `bottom`, `left` and `right`. Use the same static texture
+  types and size limits as the background. Each piece is centered and fitted
+  inside its own margin, in both the CONFIG preview and the window, with its
+  original proportions. Tiny or absent margins omit their decoration. Older
+  hosts ignore the panels and still honor the base color or background.
+- An optional `"inner_edge": Color` draws a thin rule on the margin side of
+  the game edge. It never overlays the 16:9 content, shares the preview
+  renderer, and is ignored by hosts without this option. For locally
+  sourced art, `api.load_texture(id)` also accepts the
+  `port:installer/*.png` IDs listed by `api.ui_texture_ids()`.
+- Themes are listed in `api.window_frames()` as copies containing `id`,
+  `caption` and `owner`, sorted by the namespaced ID (here
+  `test.window_frame.provider/reef`). With no theme selected, a provider
+  doesn't change the screen.
+- The style is `{"color": Color}` with an optional static `ImageTexture` or
+  `CompressedTexture2D` (up to 2048 pixels per side) and `fit` of `"cover"`
+  or `"tile"`. Cover fits one image across the window, cropping only the
+  image and drawing its exterior regions. Tile repeats the texture in the
+  margins. The host does not mount arbitrary nodes supplied as artwork.
+- A settings mod can claim the exclusive `window/frame` policy with
+  `api.register_window_frame_policy("local_id", read_selection)`. Its reader
+  returns `{}` for the original display, a style, or `{"theme": namespaced_id}`.
+  Call `api.refresh_window_frame()` after a preference changes. Readers
+  are not polled every frame. An unresolved competing policy or a missing
+  theme falls back to the original display; resolve competing controllers in
+  MOD MENU. Catalog providers don't claim the policy and can coexist.
+- `api.make_window_frame_preview(selection, ratio)` uses the same renderer
+  in a passive preview control. The game picture is represented by a 16:9
+  placeholder, and live game content isn't captured to draw the preview.
+
+### Feedback events (experimental)
+
+Hosts advertising `input.feedback` accept one
+`api.register_feedback_listener(callback, 1)` during activation. The
+callback receives a copy of an event with `category`, `action`, `input`,
+`device` and `detail`. Observers cannot consume input. Controllers carry
+their specific device ID; touch, mouse and keyboard use `-1`. The optional
+`api.feedback_target()` returns the current input route, or an empty
+dictionary when none is available. No input observer runs without a mod
+subscribing.
+
+- `interface`: `activate`, `back`, `confirm` or `panel_reveal`. These are
+  accepted native actions, not movement or raw button presses. Coverage
+  follows the connected menu and story handlers, not arbitrary mod widgets.
+- `story`: `screen_shake` marks the start of a live authored camera shake;
+  `detail` contains its duration in 60 Hz frames and its integer strength.
+  Snap, replay, Skip and save reconstruction do not play this feedback.
+- `lifecycle`: `cancel` on focus loss, pause, or a change of actuator;
+  `cancel_story` when the story is reconstructed or enters Skip.
+  Stop an active effect rather than replaying old events after resume.
+
+Mods own consent, intensity, effect selection and hardware output. They may
+use Godot's input vibration methods directly. QoL's two categories default
+to off, and its stock effects use short, bounded pulses. Neither the
+presence of a joypad nor the engine API can confirm physical rumble support
+on a particular device.
+
+`story/sound_effect` is a live SE cue with `detail.id` only when prepared
+audio exists. A listener must select explicit known IDs if it vibrates:
+an arbitrary sound, expression or effect is not a haptic request.
+
+QoL exposes `api.service("io.github.akachiina.aquarium_qol", "haptics", 1)`
+to declared dependents. The returned Callable accepts `(category, pattern)`
+and returns whether it started a pulse. Interface patterns are
+`activate`, `back`, `confirm`; story patterns are `impact`, `knock`,
+`surprise`. Requests honor the player's category settings, the actual input
+route, a minimum pulse gap, and the host's live-story gate. They are not
+queued, and do not let a client select another device or override intensity.
+
+### Story accessibility policy (experimental)
+
+`api.register_story_accessibility(id, reader, 1)` registers a presentation
+policy on `story/accessibility`. The optional fields are `text_scale` (1–1.3),
+`reading_palette` (`"original"`, `"dark"`, or `"light"`; recolors the native window without changing its transparency or replacement views),
+`reduce_motion`, and `reduce_flashes` (booleans). Use
+`api.refresh_story_accessibility()` after a preference change.
+Scale is fitted to the available dialogue area; ruby, boxless text, and
+authored glyph stretching retain their stock layouts. Motion and flash
+options modify only the live stage's rendering: no video changes, graph
+rewrites, save changes or removal of scripted waits. With no policy or a
+conflict resolved in favor of vanilla, the host keeps the original view.
+
+The old experimental `reading_plate: true` is accepted as a dark-palette fallback when no explicit palette is provided.

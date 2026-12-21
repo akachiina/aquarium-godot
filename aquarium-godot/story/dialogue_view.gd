@@ -25,6 +25,13 @@ const GLYPH_SPACING := 1
 const GLYPH_FADE_TICKS := SequentialFade.GLYPH_TICKS
 const TEXT_LINE_HEIGHT := 58.0
 const NAME_FADE_TICKS := 12
+const READING_NAVY := Color("#142a45")
+const READING_IVORY := Color("#fff3da")
+# Bounds for the opt-in reflow, in the original 1920x1080 composition.
+const READING_BOTTOM := 1035.0
+const READING_TOP := 789.0
+const READING_TOP_NAMED := 835.0
+const READING_NAME_WIDTH := DIALOGUE_WIDTH + DIALOGUE_TEXT.x - DIALOGUE_NAME.x
 
 var font: Font
 var locale_font: Font
@@ -34,6 +41,10 @@ var segment := 0 # part of the line between two pauses
 var reveal_ticks := 0.0
 var reveal_end := 0
 var name_crossfade := false
+var reading_scale := 1.0
+var reading_palette := "original"
+var _reading_key := []
+var _reading_layout := {}
 ## () -> int: where the line's own voice is, in milliseconds, or -1 when it does not play.
 var voice_clock := Callable()
 ## (milliseconds): makes the line's voice jump there.
@@ -91,6 +102,22 @@ func _update_face() -> void:
 func _update_style() -> void:
 	for cache: NarrationGlyphs in [glyphs, _ruby_glyphs]:
 		cache.apply_style(_settings)
+	_configure_reading_cache(line().get("stage", {}).get("window", false))
+
+
+func _configure_reading_cache(dialogue: bool) -> void:
+	var enabled := dialogue and reading_palette != "original"
+	var backdrop: Color = reading_colors(reading_palette).background if enabled else Color.WHITE
+	glyphs.set_reading_style(enabled, backdrop)
+	_ruby_glyphs.set_reading_style(enabled, backdrop)
+
+
+func set_reading_palette(palette: String) -> void:
+	if reading_palette == palette:
+		return
+	reading_palette = palette
+	if glyphs != null:
+		_update_style()
 
 
 func line() -> Dictionary:
@@ -160,11 +187,11 @@ func underline_rows() -> PackedInt32Array:
 
 
 func body_row_spacing() -> float:
-	return TEXT_SIZE * float(line().get("glyph_scale", Vector2.ONE).y) + (TEXT_LINE_HEIGHT - TEXT_SIZE)
+	return TEXT_SIZE * float(line().get("glyph_scale", Vector2.ONE).y) * body_factor() + (TEXT_LINE_HEIGHT - TEXT_SIZE)
 
 
 func glyph_advance(character: String) -> int:
-	return advance_of(character, float(line().get("glyph_scale", Vector2.ONE).x))
+	return advance_of(character, float(line().get("glyph_scale", Vector2.ONE).x) * body_factor())
 
 
 ## The advance of a glyph in cells `scale_x` times the normal 36: a half glyph is half as wide, then the spacing.
@@ -175,7 +202,10 @@ static func advance_of(character: String, scale_x := 1.0) -> int:
 
 ## Starts the part of the line at `segment` from its first glyph.
 func begin_reveal() -> void:
-	glyphs.prepare(current_text(), current_ink())
+	var has_window: bool = line().get("stage", {}).get("window", false)
+	_configure_reading_cache(has_window)
+	var ink: Color = reading_colors(reading_palette).ink if has_window and reading_palette != "original" else current_ink()
+	glyphs.prepare(current_text(), ink)
 	var speed := SequentialFade.speed_level(float(_settings.value("text_speed", 50)))
 	if int(line().get("text_speed", -1)) >= 0: # @mNN in the line
 		speed = int(line().text_speed)
@@ -275,15 +305,80 @@ static func indent_of(text: String) -> String:
 ## wherever it is (in a word, or before a space, which then opens the next line), except where Japanese
 ## punctuation forbids it (_breaks_early). FUN_00682cd0 / FUN_006833b0.
 func rendered_lines() -> Array[String]:
-	var scale_x := float(line().get("glyph_scale", Vector2.ONE).x)
-	var has_window: bool = line().get("stage", {}).get("window", false)
-	if line().get("localized_wrap", false):
+	var current := line()
+	if _can_enlarge(current):
+		return _fit_reading(current).lines
+	var scale_x := float(current.get("glyph_scale", Vector2.ONE).x)
+	var has_window: bool = current.get("stage", {}).get("window", false)
+	if current.get("localized_wrap", false):
 		return wrap_lines(current_text(), scale_x, DIALOGUE_WIDTH if has_window else SCREEN.x - 240.0, true)
 	if not has_window:
 		var whole: Array[String] = []
 		whole.assign(current_text().split("\n"))
 		return whole
 	return wrap_lines(current_text(), scale_x)
+
+
+func _can_enlarge(current: Dictionary) -> bool:
+	# Special authored typography and ruby keep their original composition for now.
+	return reading_scale > 1.0 and current.get("stage", {}).get("window", false) \
+		and current.get("ruby", []).is_empty() and current.get("glyph_scale", Vector2.ONE) == Vector2.ONE
+
+
+func _fit_reading(current: Dictionary) -> Dictionary:
+	var source: String = current.get("text", "")
+	# A space-delimited original EN sentence gets the same word-friendly reflow as
+	# a translation mod; Japanese punctuation rules remain active in either mode.
+	var key := [source, reading_scale, bool(current.get("localized_wrap", false)) or " " in source,
+		not str(current.get("speaker", "")).is_empty()]
+	if key == _reading_key:
+		return _reading_layout
+	_reading_key = key
+	_reading_layout = fit_dialogue(key[0], reading_scale, key[2], key[3])
+	return _reading_layout
+
+
+static func fit_dialogue(text: String, scale_wanted: float, words: bool, named := false) -> Dictionary:
+	var factor := clampf(scale_wanted, 1.0, 1.3)
+	var safe_top := READING_TOP_NAMED if named else READING_TOP
+	while true:
+		var lines := wrap_lines(text, factor, DIALOGUE_WIDTH, words)
+		var pitch := TEXT_SIZE * factor + TEXT_LINE_HEIGHT - TEXT_SIZE
+		var first := minf(DIALOGUE_TEXT.y, READING_BOTTOM - (lines.size() - 1) * pitch)
+		if first >= safe_top or is_equal_approx(factor, 1.0):
+			# A 100%-fallback still moves up to fit. Never shrink body type below
+			# native size to squeeze in abnormally long custom dialogue.
+			return {"factor": factor, "lines": lines, "baseline": maxf(first, READING_TOP)}
+		factor = maxf(1.0, snappedf(factor - 0.05, 0.01))
+	return {}
+
+
+static func fit_speaker(text: String, preferred: float) -> float:
+	var factor := clampf(preferred, 1.0, 1.3)
+	while factor > 0.5:
+		var width := 0
+		for character in text:
+			width += advance_of(character, factor)
+		if width <= READING_NAME_WIDTH:
+			break
+		factor = maxf(0.5, snappedf(factor - 0.05, 0.01))
+	return factor
+
+
+func body_factor() -> float:
+	var current := line()
+	return _fit_reading(current).factor if _can_enlarge(current) else 1.0
+
+
+func dialogue_baseline() -> float:
+	var current := line()
+	return _fit_reading(current).baseline if _can_enlarge(current) else DIALOGUE_TEXT.y
+
+
+static func reading_colors(palette: String) -> Dictionary:
+	if palette == "dark":
+		return {"background": READING_NAVY, "ink": READING_IVORY}
+	return {"background": READING_IVORY, "ink": READING_NAVY}
 
 
 ## `text` broken into the window's lines, for glyph cells `scale_x` times the normal width. The backlog
@@ -342,8 +437,11 @@ static func _breaks_early(text: String, index: int, left: int, scale_x: float) -
 
 ## Draws the name (when `dialogue`) and the glyphs of the current line.
 func paint(canvas: CanvasItem, dialogue: bool) -> void:
+	_configure_reading_cache(dialogue)
 	var ink := current_ink()
 	var scale := _host.size / SCREEN
+	if dialogue and reading_palette != "original":
+		ink = reading_colors(reading_palette).ink
 	if dialogue:
 		_paint_name(canvas, ink)
 	var lines := rendered_lines()
@@ -351,9 +449,10 @@ func paint(canvas: CanvasItem, dialogue: bool) -> void:
 	var first_baseline := SCREEN.y / 2.0 - TEXT_LINE_HEIGHT * (lines.size() - 1) / 2.0 \
 		+ (font.get_ascent(TEXT_SIZE) - font.get_descent(TEXT_SIZE)) / 2.0
 	if dialogue:
-		first_baseline = DIALOGUE_TEXT.y
+		first_baseline = dialogue_baseline()
 	# The original draws each glyph at a fixed position, with its own delay and opacity.
-	var glyph_scale: Vector2 = line().glyph_scale
+	var glyph_scale: Vector2 = line().glyph_scale * body_factor()
+	var line_height := TEXT_SIZE * glyph_scale.y + (TEXT_LINE_HEIGHT - TEXT_SIZE)
 	var stretch := Vector2(float(FULL_GLYPH_WIDTH) / TEXT_SIZE, 1.0) * glyph_scale
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, scale * stretch)
 	var span := segment_span()
@@ -363,14 +462,13 @@ func paint(canvas: CanvasItem, dialogue: bool) -> void:
 		var text := lines[index]
 		var width := 0
 		for character in text:
-			width += glyph_advance(character)
+			width += advance_of(character, glyph_scale.x)
 		var x := DIALOGUE_TEXT.x if dialogue else (SCREEN.x - width) / 2.0
 		if dialogue and index > 0:
 			var hang := indent_of(current_text())
-			x += 0 if hang.is_empty() else glyph_advance(hang)
+			x += 0 if hang.is_empty() else advance_of(hang, glyph_scale.x)
 		# A glyph cell of another height keeps the bottom of the normal one (FUN_00686330 moves the pen by the
 		# difference), and its lines are its height plus the same spacing apart (FUN_00683760).
-		var line_height := body_row_spacing()
 		var y := first_baseline + line_height * index + (TEXT_SIZE - font.get_ascent(TEXT_SIZE)) * (1.0 - glyph_scale.y)
 		for character in text:
 			var inside := glyph >= span.x and glyph < span.y
@@ -391,7 +489,7 @@ func paint(canvas: CanvasItem, dialogue: bool) -> void:
 				glyph += 1
 				if not reading.is_empty() and glyph == reading.from + reading.count:
 					x += spread
-			x += glyph_advance(character)
+			x += advance_of(character, glyph_scale.x)
 
 
 func _paint_name(canvas: CanvasItem, ink: Color) -> void:
@@ -408,20 +506,24 @@ func _paint_name(canvas: CanvasItem, ink: Color) -> void:
 
 
 func _draw_name(canvas: CanvasItem, text: String, ink: Color, alpha: float) -> void:
-	draw_cells(canvas, text, DIALOGUE_NAME, ink, alpha, _host.size / SCREEN)
+	var origin := DIALOGUE_NAME
+	var factor := fit_speaker(text, body_factor()) if reading_scale > 1.0 else 1.0
+	origin.y = minf(origin.y, dialogue_baseline() - 53.0 - 23.0 * (body_factor() - 1.0))
+	var paint_ink: Color = reading_colors(reading_palette).ink if reading_palette != "original" else ink
+	draw_cells(canvas, text, origin, paint_ink, alpha, _host.size / SCREEN, factor)
 
 
 ## Draws `text` in the message's glyph cells (36x40 and one pixel apart, outlined like the line), all shown,
 ## from the baseline `origin` in screen coordinates. The name and the backlog are drawn so in the original.
-func draw_cells(canvas: CanvasItem, text: String, origin: Vector2, ink: Color, alpha: float, scale: Vector2) -> void:
+func draw_cells(canvas: CanvasItem, text: String, origin: Vector2, ink: Color, alpha: float, scale: Vector2, factor := 1.0) -> void:
 	glyphs.prepare(text, ink)
-	var stretch := Vector2(float(FULL_GLYPH_WIDTH) / TEXT_SIZE, 1.0)
+	var stretch := Vector2(float(FULL_GLYPH_WIDTH) / TEXT_SIZE, 1.0) * factor
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, scale * stretch)
 	var x := origin.x
 	for character in text:
 		if character != " ":
 			glyphs.draw(canvas, character.unicode_at(0), Vector2(x, origin.y) / stretch, alpha, ink)
-		x += advance_of(character)
+		x += advance_of(character, factor)
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, scale)
 
 

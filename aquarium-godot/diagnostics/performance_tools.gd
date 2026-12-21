@@ -11,6 +11,7 @@ var capture := Capture.new()
 var _video := VideoProbe.new()
 var sample_extra: Callable
 var japanese: Callable
+var pointer_uses_touch: Callable
 var _down_at := -1
 var _pointer := -1
 var _surface := 0
@@ -203,11 +204,14 @@ func open_tools() -> void:
 func _dialog_visibility() -> void:
 	if DisplayServer.get_name() == "headless" or OS.has_feature("mobile"):
 		return
+	var touch: bool = pointer_uses_touch.is_valid() and pointer_uses_touch.call() == true
 	if _dialog.visible:
 		_previous_mouse_mode = Input.mouse_mode
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if not touch:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif _previous_mouse_mode >= 0:
-		Input.mouse_mode = _previous_mouse_mode as Input.MouseMode
+		if not touch:
+			Input.mouse_mode = _previous_mouse_mode as Input.MouseMode
 		_previous_mouse_mode = -1
 
 func _refresh() -> void:

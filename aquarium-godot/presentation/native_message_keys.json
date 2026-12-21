@@ -4,6 +4,8 @@
  "aquarium.config.font_picker.notice": [],
  "aquarium.config.font_picker.title": [],
  "aquarium.config.mod_interface_language": [],
+ "aquarium.config.mod_page_unavailable": [],
+ "aquarium.config.mod_pages": [],
  "aquarium.config.source_language": [],
  "aquarium.error.opening_menu": [],
  "aquarium.error.save_load": [],
@@ -206,6 +208,7 @@
  "aquarium.mod_menu.visual_shadowed": [
   "%s"
  ],
+ "aquarium.title.bundled_mods": [],
  "config.sample.game": [],
  "save.empty": [],
  "story.no_previous": [],

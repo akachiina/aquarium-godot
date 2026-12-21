@@ -1,6 +1,8 @@
 extends RefCounted
 ## Experimental game-owned services. Mod code is trusted, not sandboxed.
+signal _story_accessibility_changed
 signal story_event(kind: String, context: Dictionary)
+signal _window_frame_changed
 
 const Surfaces := preload("res://mods/mod_surfaces.gd")
 const Manifest := preload("res://mods/mod_manifest.gd")
@@ -16,6 +18,7 @@ const StandCatalog := preload("res://installation/stand_catalog.gd")
 const StandView := preload("res://story/story_stand_view.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 const ImageSource := preload("res://presentation/image_source.gd")
+const Frame := preload("res://presentation/window_frame.gd")
 const API_VERSION := Manifest.API
 const MAX_DATA_BYTES := 1024 * 1024
 
@@ -30,6 +33,7 @@ var _ui: ModUi
 var _locales := Campaigns.Locales.new()
 var _registration_open := true
 var _settings_page := Callable()
+var _config_page := {}
 var _title_actions := {}
 var _title_slots := TitleActions.MAX_ACTIONS
 var _localized_textures := {}
@@ -40,6 +44,23 @@ var _story_operations := {}
 var _story_integrations := {}
 var _dependency_operations := {}
 var _surfaces: WeakRef
+var _feedback_listener := Callable()
+const Feedback := preload("res://presentation/feedback_events.gd")
+
+## One observer per mod. Events are read-only notifications with no input authority.
+func register_feedback_listener(listener: Callable, version := 1) -> bool:
+	if not _registration_open or version != 1 or not listener.is_valid() or _feedback_listener.is_valid():
+		return false
+	_feedback_listener = listener
+	return true
+
+## Returns the current input route, or an empty dictionary before a real input.
+func feedback_target() -> Dictionary:
+	return Feedback.target()
+
+
+var _frame_catalog := {}
+var _frame_providers := {}
 
 func _init(id: String, game_root: String, visible_services: Dictionary = {}, data_root := "", ui_font: Font = null, ui_sound := Callable(), locales: Campaigns.Locales = null, version := "") -> void:
 	_id = id
@@ -168,6 +189,90 @@ func register_settings_page(factory: Callable) -> bool:
 		return false
 	_settings_page = factory
 	return true
+
+## Experimental CONFIG contribution. The factory receives a copied presentation context.
+func register_config_page(caption: String, factory: Callable, version := 1, restore := Callable()) -> bool:
+	var title := caption.strip_edges()
+	if not _registration_open or version != 1 or not _config_page.is_empty() or not factory.is_valid() \
+			or title.is_empty() or title.length() > 24 or title.contains("\n") or title.contains("\r"):
+		return false
+	_config_page = {"caption": title, "factory": factory, "restore": restore}
+	return true
+
+
+## Offer a contact-policy reader; the host still owns touch routing and native actions.
+func register_story_touch_policy(id: String, reader: Callable, version := 1) -> bool:
+	return _register_surface("policy", "story/input", id, version, reader)
+
+
+## Exclusive optional presentation policy. Saves and narrative timing are not affected.
+func register_story_accessibility(id: String, reader: Callable, version := 1) -> bool:
+	return _register_surface("policy", "story/accessibility", id, version, reader)
+
+
+func refresh_story_accessibility() -> void:
+	if not _registration_open:
+		_story_accessibility_changed.emit()
+
+
+## Register a lazy, static frame style. Other mods can list it, but registration
+## grants no control over which frame the player uses.
+func register_window_frame(id: String, caption: String, read_style: Callable, version := 1) -> bool:
+	var label := caption.strip_edges()
+	if not _registration_open or version != 1 or not id.is_valid_identifier() or id.length() > 32 \
+			or label.is_empty() or label.length() > 64 or label.contains("\n") or label.contains("\r") \
+			or not read_style.is_valid() or _frame_providers.has(id) or _frame_providers.size() >= 8:
+		return false
+	_frame_providers[id] = {"caption": label, "read": read_style}
+	return true
+
+
+func window_frames() -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	var keys := _frame_catalog.keys()
+	keys.sort()
+	for id: String in keys:
+		entries.append({"id": id, "caption": _frame_catalog[id].caption, "owner": _frame_catalog[id].owner})
+	return entries
+
+
+func register_window_frame_policy(id: String, read_selection: Callable, version := 1) -> bool:
+	return _register_surface("policy", "window/frame", id, version, read_selection)
+
+
+## Apply a persisted preference without polling on the rendering path.
+func refresh_window_frame() -> void:
+	if not _registration_open:
+		_window_frame_changed.emit()
+
+
+## A preview of the same renderer, sized independently from the game window.
+func make_window_frame_preview(selection: Dictionary, ratio := 2.3) -> Control:
+	var preview := Frame.new()
+	var style := _resolve_window_frame(selection)
+	preview.configure(style if not style.is_empty() else {"color": Color.BLACK})
+	var holder := AspectRatioContainer.new()
+	holder.ratio = clampf(ratio, 0.5, 4.0)
+	holder.add_child(preview)
+	return holder
+
+
+func _resolve_window_frame(selection: Dictionary) -> Dictionary:
+	return _resolve_frame_selection(selection, _frame_catalog)
+
+
+static func _resolve_frame_selection(selection: Dictionary, catalog: Dictionary) -> Dictionary:
+	if selection.is_empty():
+		return {}
+	if selection.has("theme"):
+		var id: Variant = selection.theme
+		if not id is String or not catalog.has(id):
+			return {}
+		var read: Callable = catalog[id].read
+		var themed: Variant = read.call() if read.is_valid() else null
+		return Frame.normalize(themed) if themed is Dictionary and not themed.is_empty() else {}
+	return Frame.normalize(selection)
+
 
 ## Optional shortcut. The host owns its placement, activation and Back path.
 func register_title_action(id: String, caption: String, factory: Callable, placement := {}) -> bool:
@@ -409,6 +514,9 @@ func _invalidate_skin(target: String) -> void:
 func load_texture(id: String) -> Texture2D:
 	if id.begins_with("mod:"):
 		return load_mod_resource(id, "Texture2D") as Texture2D
+	if id.begins_with("port:installer/"):
+		var plate := _ui_asset_path(id)
+		return InstallerArt.texture(plate.get_file().get_basename()) if not plate.is_empty() else null
 	var path := _asset_path(id, TEXTURE_FAMILIES, ["png"])
 	return Assets.ui_image(path) if not path.is_empty() and ImageSource.has(path) else null
 

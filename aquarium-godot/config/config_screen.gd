@@ -2,6 +2,7 @@ extends Control
 
 signal exit_requested
 signal save_menu_requested(save: bool, play_select: bool)
+const Feedback := preload("res://presentation/feedback_events.gd")
 const BarMotion := preload("res://presentation/bar_motion.gd")
 
 
@@ -24,6 +25,9 @@ const AssignmentPanel := preload("res://config/assignment_panel.gd")
 const FontColorDropdown := preload("res://config/font_color_dropdown.gd")
 const FontDialog := preload("res://config/config_font_dialog.gd")
 const ModSurfaces := preload("res://mods/mod_surfaces.gd")
+const ModUi := preload("res://mods/ui/mod_ui.gd")
+const ModUiLocale := preload("res://presentation/ui_locale.gd")
+const EXTENSION_TAB := 9
 const MOD_PREVIEW_TARGET := "config/game_preview"
 const ORIGIN := Vector2(0, 94)
 const TEXT_TAB := 3
@@ -59,6 +63,13 @@ var _confirmation_disabled_option: int
 var _footer_home: Array[Vector2] = []
 var mod_locale_factory := Callable()
 var mod_surfaces: ModSurfaces
+var mod_config_pages: Array[Dictionary] = []
+var mod_config_page_factory := Callable()
+var _extension_tab: Button
+var _native_reset: AtlasButton
+var _extension_ui: ModUi
+var _extension_body: VBoxContainer
+var _extension_id := ""
 var _mod_preview_initialized := false
 var _mod_preview_host: Control
 var _mod_preview_override := {}
@@ -101,7 +112,9 @@ func _ready() -> void:
 			%Tabs.add_child(button)
 			_connect_focus(button, row[6], 107 + tab)
 		_tab_buttons.append(button)
-	_make_button(116, "tabbar", %Tabs, _request_reset)
+	_native_reset = _make_button(116, "tabbar", %Tabs, _request_reset)
+	if not mod_config_pages.is_empty() and mod_config_page_factory.is_valid():
+		_build_extension_tab()
 	_open_tab(0)
 	_start_entry()
 
@@ -330,12 +343,28 @@ func _open_tab(tab: int) -> void:
 	_tab = tab
 	_assignments = null
 	_color_picker = null
+	_extension_body = null
 	_help("")
 	for child: Node in %Controls.get_children():
 		%Controls.remove_child(child)
 		child.queue_free()
 	_bindings.clear()
 	TabGroup.select(_tab_buttons, tab)
+	if _extension_tab != null:
+		_extension_ui.set_tab_selected(_extension_tab, tab == EXTENSION_TAB)
+		if _native_reset != null:
+			_native_reset.visible = tab != EXTENSION_TAB
+	%Page.visible = tab != EXTENSION_TAB
+	if tab == EXTENSION_TAB:
+		_sync_game_preview_visibility()
+		%Speaker.hide()
+		%TextPreview.hide()
+		%FontName.hide()
+		_layout.tab_page(-1)
+		_mount_extension_panel()
+		_extension_tab.grab_focus()
+		_help("")
+		return
 	_layout.tab_page(tab)
 	var body: Variant = _layout.atlases.config
 	%Page.texture = body.region_texture(body.first_page(tab))
@@ -379,6 +408,86 @@ func _open_tab(tab: int) -> void:
 	if _tab_buttons[tab] != null:
 		_tab_buttons[tab].grab_focus()
 	_help("")
+
+
+func _build_extension_tab() -> void:
+	_extension_ui = ModUi.new(%TextPreview.sample_font())
+	var japanese := str(_settings.value("ui_language")) == "jp"
+	var caption: String = mod_config_pages[0].caption if mod_config_pages.size() == 1 else \
+			ModUiLocale.text("aquarium.config.mod_pages", "MOD 設定" if japanese else "MODS")
+	_extension_tab = _extension_ui.make_tab(caption, _open_tab.bind(EXTENSION_TAB))
+	_extension_tab.name = "ModConfigTab"
+	var previous: AtlasButton = _tab_buttons.back()
+	var x := previous.position.x + previous.size.x + 11.0 if previous != null else 1702.0
+	var y := previous.position.y if previous != null else 26.0
+	const TAB_WIDTH := 148.0
+	# Fit the additional tab into the existing strip without moving Restore.
+	var left := x
+	for button: AtlasButton in _tab_buttons:
+		if button != null:
+			left = minf(left, button.position.x)
+	var right := _native_reset.position.x - 11.0 if _native_reset != null else 1896.0
+	var fit := clampf((right - left) / (x + TAB_WIDTH - left), 0.01, 1.0)
+	for button: AtlasButton in _tab_buttons:
+		if button != null:
+			button.position.x = left + (button.position.x - left) * fit
+			button.scale.x = fit
+	_extension_tab.custom_minimum_size.x = 0.0
+	_extension_tab.position = Vector2(left + (x - left) * fit, y)
+	_extension_tab.size = Vector2(TAB_WIDTH * fit, 94.0 - y)
+	_extension_tab.clip_text = true
+	%Tabs.add_child(_extension_tab)
+	if previous != null:
+		previous.focus_neighbor_right = previous.get_path_to(_extension_tab)
+		_extension_tab.focus_neighbor_left = _extension_tab.get_path_to(previous)
+	_connect_focus(_extension_tab, caption)
+
+
+func _mount_extension_panel() -> void:
+	var panel := _extension_ui.make_panel()
+	panel.name = "ModConfigPanel"
+	panel.position = Vector2(24, 94)
+	panel.size = Vector2(1872, 924)
+	%Controls.add_child(panel)
+	var margins := MarginContainer.new()
+	for side: String in ["left", "right", "top", "bottom"]:
+		margins.add_theme_constant_override("margin_" + side, 52 if side in ["left", "right"] else 41)
+	panel.add_child(margins)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 22)
+	margins.add_child(column)
+	if mod_config_pages.size() > 1:
+		var picker := _extension_ui.make_selector()
+		picker.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		picker.custom_minimum_size.x = 320
+		column.add_child(picker)
+		for index in mod_config_pages.size():
+			var page: Dictionary = mod_config_pages[index]
+			picker.add_item(page.caption)
+			if page.id == _extension_id:
+				picker.select(index)
+		picker.item_selected.connect(func(index: int) -> void: _mount_extension_page(mod_config_pages[index].id))
+		if picker.selected < 0:
+			picker.select(0)
+		_extension_id = mod_config_pages[picker.selected].id
+	_extension_body = VBoxContainer.new()
+	_extension_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(_extension_body)
+	_mount_extension_page(mod_config_pages[0].id if _extension_id.is_empty() else _extension_id)
+
+
+func _mount_extension_page(id: String) -> void:
+	_extension_id = id
+	if _native_reset != null:
+		_native_reset.visible = _extension_restore().is_valid()
+	for child: Node in _extension_body.get_children():
+		_extension_body.remove_child(child)
+		child.queue_free()
+	var page := mod_config_page_factory.call(id) as Control
+	if page == null:
+		page = _extension_ui.make_label(ModUiLocale.text("aquarium.config.mod_page_unavailable", "This mod's settings could not be opened."))
+	page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_extension_body.add_child(page)
 
 
 func _sync_mod_locale() -> void:
@@ -584,6 +693,7 @@ func _confirm_action(sequence: int, preference: String, confirm_option: int, act
 
 
 func _answer_confirmation(yes: bool, skip_next_time: bool) -> void:
+	Feedback.publish("interface", "confirm" if yes else "back")
 	_help("")
 	var action := _confirmation_action
 	_confirmation_action = Callable()
@@ -783,12 +893,34 @@ func _load_audio(path: String) -> AudioStreamOggVorbis:
 func _play_ui(name: String) -> void:
 	if _closing and name != "cancel":
 		return
+	Feedback.ui_cue(name)
 	%UiSound.stream = _sounds.get(name)
 	%UiSound.play()
 
 
+func _extension_restore() -> Callable:
+	for page: Dictionary in mod_config_pages:
+		if page.id == _extension_id:
+			return page.get("restore", Callable())
+	return Callable()
+
+
 func _request_reset() -> void:
+	if _tab == EXTENSION_TAB:
+		var restore := _extension_restore()
+		if restore.is_valid():
+			_confirm_action(6, "confirm_reset", 233, _restore_extension.bind(_extension_id, restore))
+		return
 	_confirm_action(6, "confirm_reset", 233, _reset_tab)
+
+
+func _restore_extension(id: String, restore: Callable) -> void:
+	if _tab != EXTENSION_TAB or _extension_id != id or not restore.is_valid():
+		return
+	if restore.call() == true:
+		_mount_extension_page(id)
+	else:
+		_play_ui("fail")
 
 
 func _reset_tab() -> void:

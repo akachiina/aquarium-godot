@@ -10,6 +10,8 @@ const ModSettingsShell := preload("res://mods/ui/mod_settings_shell.gd")
 const ModKit := preload("res://mods/ui/ui_kit.gd")
 const ModMenu := preload("res://mods/ui/mod_menu.tscn")
 
+const Feedback := preload("res://presentation/feedback_events.gd")
+const FrameHost := preload("res://presentation/window_frame_host.gd")
 const GameExit := preload("res://presentation/game_exit.gd")
 const SystemCommands := preload("res://presentation/system_commands.gd")
 const Notice := preload("res://presentation/system_notice.gd")
@@ -48,6 +50,7 @@ const InputEvents := preload("res://presentation/input_events.gd")
 const Preparation := preload("res://presentation/preparation.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
 const CursorIdle := preload("res://presentation/cursor_idle.gd")
+const PointerModality := preload("res://presentation/pointer_modality.gd")
 const EmbeddedCursor := preload("res://presentation/embedded_cursor.gd")
 const MenuTransition := preload("res://presentation/menu_transition.gd")
 const LoadTransition := preload("res://presentation/load_transition.gd")
@@ -59,8 +62,10 @@ const GAME_ROOT := "user://game"
 
 @onready var _diagnostics := preload("res://diagnostics/performance_tools.gd").new()
 var _screen: Control
+var _window_frame: FrameHost
 var _mods: ModRuntime
 var _mod_ui_sounds: UiSounds
+var _bundled_offer := PackedStringArray()
 var _mods_started := false
 var _preinstall_locale_loaded := false
 var _mods_boot_ok := false
@@ -81,6 +86,7 @@ var _preparation := Preparation.new()
 var _story_shown := false # coming back to the title from the story drops what it showed
 var _cursor_atlas: SpritePages
 var _cursor_idle := CursorIdle.new()
+var _pointer_modality := PointerModality.new(OS.has_feature("mobile"))
 var _save_menu: SaveMenu
 var _cached_save_menu: SaveMenu
 var _cached_save_language := ""
@@ -101,9 +107,12 @@ func _ready() -> void:
 				push_warning("Could not write the fidelity trace.")
 			break
 	get_window().go_back_requested.connect(_on_go_back)
+	# This is earlier than both ordinary screen input and embedded modal dispatch.
+	get_window().window_input.connect(_observe_pointer)
 	InputEvents.map_controller()
 	_settings = Settings.new()
 	_diagnostics.sample_extra = _performance_sample
+	_diagnostics.pointer_uses_touch = func() -> bool: return _pointer_modality.touch
 	_diagnostics.japanese = func() -> bool: return _settings.value("ui_language") == "jp"
 	add_child(_diagnostics)
 	_apply_window_title()
@@ -111,6 +120,7 @@ func _ready() -> void:
 		_saves = StorySaves.new()
 	add_child(_preparation)
 	_settings.apply_display(get_window())
+	_apply_mouse_mode(get_window().has_focus())
 	_settings.apply_screen_awake()
 	_apply_cache_size()
 	_settings.changed.connect(_on_setting_changed)
@@ -149,7 +159,20 @@ func _boot() -> void:
 		Campaigns.clear()
 		ImageSource.clear_skins()
 		Campaigns.locales = _mods.locales
-		_mods_boot_ok = _mods.boot("--safe-mods" in OS.get_cmdline_user_args())
+		var safe := "--safe-mods" in OS.get_cmdline_user_args()
+		if not safe:
+			_bundled_offer = _mods.seed_bundled_packages()
+		_mods_boot_ok = _mods.boot(safe)
+		if _mods_boot_ok and _mods.has_feedback_listeners():
+			var feedback := Feedback.new()
+			feedback.name = "FeedbackEvents"
+			feedback.deliver = _mods.deliver_feedback
+			feedback.story_gate = _allows_optional_story_feedback
+			# A later Window sibling sees real input before Main's screens consume it.
+			get_window().add_child.call_deferred(feedback)
+			tree_exiting.connect(feedback.queue_free)
+		_mods.window_frame_changed.connect(_sync_window_frame)
+		_mods.story_accessibility_changed.connect(_sync_story_accessibility)
 		_sync_optional_interface_locale()
 	Library.invalidate_cache() # An install or repair may just have replaced the scripts.
 	_mods._configure_story_source(Library.read)
@@ -362,6 +385,12 @@ func _finish_title_entry() -> void:
 	if _mods != null and _mods_boot_ok:
 		_mods.mark_boot_ready()
 	var language := str(_settings.value("ui_language"))
+	if not _bundled_offer.is_empty():
+		_bundled_offer.clear()
+		if OS.has_feature("mobile") and _mods_boot_ok and not _mods.is_safe_mode() and _mods.title_button_visible():
+			_notice().present(ModUiLocale.text("aquarium.title.bundled_mods",
+					"MOD メニューで同梱の MOD を有効にできます。" if language == "jp"
+					else "Optional mods are available in MOD."))
 	if _story_shown:
 		_let_go(language)
 	_prepare_ahead(language, not _story_shown)
@@ -753,6 +782,8 @@ func _create_config(language: String, speak_on_entry: bool, can_save: bool, shar
 	var screen := ConfigScreen.instantiate()
 	if _mods != null:
 		screen.mod_surfaces = _mods.surfaces
+		screen.mod_config_pages = _mods.config_pages()
+		screen.mod_config_page_factory = _mods.create_config_page.bind(language)
 	if _mods != null and not _mods.locales.locales("ui").is_empty():
 		screen.mod_locale_factory = _make_mod_config_locale_picker
 	screen.setup(_config_layout, _assets, _settings, speak_on_entry, can_save, shared_bars_visible, _notice())
@@ -954,6 +985,9 @@ func _start_story(saved := {}, first := "", selected_language := "", opening_cro
 	screen.begin_on_ready = saved.is_empty()
 	if _mods != null and _mods.has_active_mods():
 		screen.mod_event = _mods.notify_story
+		screen.apply_accessibility(_mods.story_accessibility())
+		if _mods.surfaces.policy_reader("story/input").is_valid():
+			screen.mod_touch_policy = _mods.story_touch_policy
 		var entry_context := {"scene": str(saved.get("scene", screen.first_scene)), "locale": language}
 		screen.tree_exiting.connect(func(): _mods.notify_story.call_deferred("leave", screen.mod_story_context()))
 		screen.tree_entered.connect(func(): _mods.notify_story.call_deferred("enter", entry_context))
@@ -1253,6 +1287,17 @@ func _write_slot(slot: int, story: Control) -> void:
 
 
 ## The story the player is in: the screen itself, or the one CONFIG or SAVE/LOAD lies over.
+func _sync_story_accessibility() -> void:
+	var story := _story_screen()
+	if story != null:
+		story.apply_accessibility(_mods.story_accessibility())
+
+
+func _allows_optional_story_feedback() -> bool:
+	var story := _story_screen()
+	return story != null and story.optional_story_feedback_allowed()
+
+
 func _story_screen() -> Control:
 	for candidate: Control in [_screen, _config_parent]:
 		if is_instance_valid(candidate) and candidate.scene_file_path == StoryScreen.resource_path:
@@ -1330,8 +1375,10 @@ func _panic() -> void:
 		if is_instance_valid(window):
 			window.title = title_before
 			if is_inside_tree():
-				_apply_mouse_mode(window.has_focus()))
+				_apply_mouse_mode(window.has_focus())
+				_sync_window_frame.call_deferred())
 	add_child(cover)
+	_sync_window_frame()
 	$GameCursor.hide()
 	_apply_mouse_mode(get_window().has_focus())
 
@@ -1427,7 +1474,10 @@ func _on_setting_changed(key: String, _value: Variant) -> void:
 	if key == "image_cache_mb":
 		_apply_cache_size()
 	if key in ["window_size", "window_mode", "lock_window"]:
-		_settings.apply_display(get_window())
+		var window := get_window()
+		_settings.apply_display(window)
+		if is_instance_valid(_window_frame):
+			_window_frame.display_changed(_window_frame.effective_style(), window.content_scale_aspect)
 	if key in ["window_mode", "confine_mouse_fullscreen"]:
 		_apply_mouse_mode(get_window().has_focus())
 	elif key == "mouse_cursor":
@@ -1477,8 +1527,23 @@ func _on_focus(focused: bool) -> void:
 	_apply_mouse_mode(focused)
 
 
+func _observe_pointer(event: InputEvent) -> void:
+	if not _pointer_modality.observe(event):
+		return
+	var cursor: TextureRect = $GameCursor
+	_cursor_idle.reset()
+	if _pointer_modality.touch:
+		cursor.hide()
+		EmbeddedCursor.sync(get_window(), cursor)
+	_apply_mouse_mode(get_window().has_focus())
+
+
 func _apply_mouse_mode(focused: bool) -> void:
 	if DisplayServer.get_name() == "headless":
+		return
+	if focused and _pointer_modality.touch:
+		# No OS cursor (even without a loaded custom atlas), and no confinement for touch.
+		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 		return
 	var confined := focused and get_window().mode == Window.MODE_FULLSCREEN and \
 		bool(_settings.value("confine_mouse_fullscreen"))
@@ -1514,7 +1579,7 @@ func _apply_cursor() -> void:
 
 func _update_game_cursor(pointer: Vector2, focused: bool, now_usec: int) -> void:
 	var cursor: TextureRect = $GameCursor
-	var eligible := cursor.texture != null and focused and not has_node("PanicCover") \
+	var eligible := not _pointer_modality.touch and cursor.texture != null and focused and not has_node("PanicCover") \
 		and Rect2(Vector2.ZERO, size).has_point(pointer)
 	var opacity := _cursor_idle.opacity(pointer, now_usec, eligible)
 	cursor.visible = opacity > 0.0
@@ -1585,11 +1650,12 @@ func _exit_tree() -> void:
 	if is_instance_valid(_cached_save_menu) and _cached_save_menu.get_parent() == null:
 		_cached_save_menu.free()
 		_cached_save_menu = null
-	if _cursor_atlas != null and DisplayServer.get_name() != "headless":
+	if (_cursor_atlas != null or _pointer_modality.touch) and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _show(screen: Control, keep_menu_voice := false) -> void:
+	Feedback.publish("lifecycle", "cancel_story")
 	if FidelityTrace.enabled:
 		FidelityTrace.context(screen.scene_file_path)
 		FidelityTrace.record("screen", screen.scene_file_path)
@@ -1599,11 +1665,25 @@ func _show(screen: Control, keep_menu_voice := false) -> void:
 		remove_child(_screen)
 		_screen.queue_free()
 	_screen = screen
+	if _window_frame != null and screen.scene_file_path == InstallScreen.resource_path:
+		_window_frame.apply({})
 	add_child(screen)
+	_sync_window_frame()
 	if _is_title(screen) or screen.scene_file_path == InstallScreen.resource_path:
 		_diagnostics.attach_surface(screen)
 		if _is_title(screen):
 			_diagnostics.mark(&"title_attached")
+
+
+func _sync_window_frame() -> void:
+	var style := _mods.window_frame_style() if _mods != null and is_instance_valid(_screen) \
+		and not has_node("PanicCover") and _screen.scene_file_path != InstallScreen.resource_path else {}
+	if _window_frame == null and not style.is_empty():
+		_window_frame = FrameHost.new()
+		_window_frame.name = "WindowFrame"
+		_window_frame.attach(get_window(), self)
+	if _window_frame != null:
+		_window_frame.apply(style)
 
 
 ## Sample counts and screen state only while recording is active.

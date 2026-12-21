@@ -8,6 +8,7 @@ signal closed
 signal fade_started
 signal mod_grid_changed(view: Dictionary)
 
+const InputFeedback := preload("res://presentation/feedback_events.gd")
 const Panels := preload("res://story/story_panels.gd")
 const Assets := preload("res://presentation/game_assets.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
@@ -214,6 +215,7 @@ func _setup_confirmation(atlas: Pages) -> bool:
 	add_child(_confirmation)
 	_confirmation.setup(atlas, _rows.slice(142, 145))
 	_confirmation.answered.connect(func(yes: bool, skip: bool):
+		InputFeedback.publish("interface", "confirm" if yes else "back")
 		var action := _slot_confirm
 		_slot_confirm = Callable()
 		if yes:
@@ -228,6 +230,7 @@ func confirmation_visible() -> bool:
 
 
 func cancel_confirmation() -> void:
+	InputFeedback.publish("interface", "back")
 	if confirmation_visible():
 		_confirmation.answer(false)
 
@@ -624,6 +627,7 @@ func leave(then: Callable) -> void:
 func _close() -> void:
 	if _closing:
 		return
+	InputFeedback.publish("interface", "back")
 	_finish_comment(false)
 	var done := func() -> void:
 		hide()

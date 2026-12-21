@@ -15,6 +15,9 @@ var left := 0.0 # of the text being left behind
 var portrait := Portrait.new()
 var _wanted := false
 var _box := Node2D.new()
+var _marks := Node2D.new()
+var _palette: ShaderMaterial
+var _paint_marks := Callable()
 var _texts: Array[Node2D] = [Node2D.new(), Node2D.new()] # the current one and the one left behind
 var _current := 0
 var _paint_box := Callable()
@@ -25,6 +28,10 @@ var _mod_opacity_scale := 1.0
 
 func _init() -> void:
 	add_child(_box)
+	add_child(_marks)
+	_marks.draw.connect(func() -> void:
+		if _paint_marks.is_valid():
+			_paint_marks.call(_marks))
 	add_child(portrait)
 	_box.draw.connect(func() -> void:
 		if _paint_box.is_valid():
@@ -37,9 +44,22 @@ func _init() -> void:
 
 
 ## Both painters take the canvas item to paint on.
-func setup(paint_box: Callable, paint_text: Callable) -> void:
+func setup(paint_box: Callable, paint_text: Callable, paint_marks := Callable()) -> void:
 	_paint_box = paint_box
 	_paint_text = paint_text
+	_paint_marks = paint_marks
+
+
+func set_backdrop_palette(enabled: bool, paper: Color) -> void:
+	if not enabled:
+		_box.material = null
+	else:
+		if _palette == null:
+			_palette = ShaderMaterial.new()
+			_palette.shader = preload("res://story/dialogue_palette.gdshader")
+		_palette.set_shader_parameter("paper", paper)
+		_box.material = _palette
+	_box.queue_redraw()
 
 
 func configure_mod_backdrop(surfaces: ModSurfaces) -> void:
@@ -86,6 +106,7 @@ func present(wanted: bool, instant: bool, boxless := false) -> void:
 		if boxless:
 			alpha = 1.0
 		_box.queue_redraw()
+		_marks.queue_redraw()
 		_texts[_current].queue_redraw()
 	_apply()
 

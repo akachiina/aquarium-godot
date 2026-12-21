@@ -1,4 +1,6 @@
 extends RefCounted
+signal window_frame_changed
+signal story_accessibility_changed
 ## Mod installation, consent and boot recovery. Separate from game settings
 ## and saves. Godot packs cannot be unmounted, so changes apply on restart.
 const Manifest := preload("res://mods/mod_manifest.gd")
@@ -19,6 +21,7 @@ var _ui_font: Callable
 var _ui_sound: Callable
 var _ui_settings: Settings
 var _state := ConfigFile.new()
+var _frame_catalog := {}
 var _entries := {}
 var _issues := {}
 var _claimed := {}
@@ -81,6 +84,32 @@ func import_package(filename: String) -> Dictionary:
 		_discard(pending)
 		return Manifest.fail("Could not finish installing the mod.")
 	return {"ok": true, "id": manifest.id}
+
+## The app may ship ordinary mod ZIPs. Install once, never enable or
+## overwrite one, and remember deliberate removal on later boots.
+func seed_bundled_packages(directory := "res://bundled_mods") -> PackedStringArray:
+	var added := PackedStringArray()
+	if not _can_store or is_safe_mode() or FileAccess.file_exists(_marker()):
+		return added
+	var files := DirAccess.get_files_at(directory)
+	files.sort()
+	for filename: String in files:
+		if not filename.ends_with(".zip"):
+			continue
+		var source := directory.path_join(filename)
+		var packed := Package.inspect_zip(FileAccess.open(source, FileAccess.READ))
+		if not packed.ok:
+			continue
+		var id: String = packed.manifest.id
+		if bool(_state.get_value("bundled", id, false)):
+			continue
+		if DirAccess.dir_exists_absolute(_folder(id)):
+			_set_state("bundled", id, true)
+		elif import_package(source).ok:
+			_set_state("bundled", id, true)
+			added.append(str(packed.manifest.title))
+	return added
+
 
 ## Only the app supplies the stock reader. Published composition data is
 ## rebuilt on the main thread at boot or while the user is at the title.
@@ -279,6 +308,86 @@ func create_settings_page(id: String) -> Control:
 		return null
 	var page := factory.call() as Control
 	return page if is_instance_valid(page) and page.get_parent() == null else null
+
+func config_pages() -> Array[Dictionary]:
+	var pages: Array[Dictionary] = []
+	for id: String in _load_order:
+		var page: Dictionary = _entries[id].api._config_page
+		if not page.is_empty():
+			pages.append({"id": id, "caption": page.caption, "restore": page.restore})
+	return pages
+
+
+func create_config_page(id: String, language: String) -> Control:
+	var active: Dictionary = _entries.get(id, {})
+	if active.is_empty():
+		return null
+	var page: Dictionary = active.api._config_page
+	if page.is_empty():
+		return null
+	var factory: Callable = page.factory
+	var content: Variant = factory.call({"language": language, "host_restore": page.restore.is_valid()}) if factory.is_valid() else null
+	return content if is_instance_valid(content) and content is Control and content.get_parent() == null else null
+
+
+func has_feedback_listeners() -> bool:
+	for id: String in _load_order:
+		if _entries[id].api._feedback_listener.is_valid():
+			return true
+	return false
+
+
+func deliver_feedback(event: Dictionary) -> void:
+	for id: String in _load_order:
+		var listener: Callable = _entries[id].api._feedback_listener
+		if listener.is_valid():
+			listener.call(event.duplicate(true))
+
+
+func window_frame_style() -> Dictionary:
+	var reader := surfaces.policy_reader("window/frame")
+	var selected: Variant = reader.call() if reader.is_valid() else null
+	return Api._resolve_frame_selection(selected, _frame_catalog) if selected is Dictionary else {}
+
+
+func story_accessibility() -> Dictionary:
+	var reader := surfaces.policy_reader("story/accessibility")
+	var raw: Variant = reader.call() if reader.is_valid() else null
+	if not raw is Dictionary:
+		return {}
+	var report := {}
+	var scale: Variant = raw.get("text_scale")
+	if (scale is float or scale is int) and is_finite(float(scale)):
+		report["text_scale"] = clampf(float(scale), 1.0, 1.3)
+	if raw.get("reading_palette") in ["original", "dark", "light"]:
+		report["reading_palette"] = raw.reading_palette
+	for key: String in ["reading_plate", "reduce_motion", "reduce_flashes"]:
+		if raw.get(key) is bool:
+			report[key] = raw[key]
+	return report
+
+
+func story_touch_policy() -> Dictionary:
+	var read := surfaces.policy_reader("story/input")
+	if not read.is_valid():
+		return {}
+	var policy: Variant = read.call()
+	if not policy is Dictionary:
+		return {}
+	var result := {}
+	if policy.get("panel_reveal") == "hold":
+		result["panel_reveal"] = "hold"
+		var ms: Variant = policy.get("hold_ms", 450)
+		result["hold_ms"] = clampi(int(ms), 250, 1200) \
+				if (ms is int or ms is float) and is_finite(float(ms)) else 450
+	if policy.get("advance") == "dialogue_only":
+		result["advance"] = "dialogue_only"
+	if policy.get("touch_targets") == "roomy":
+		result["touch_targets"] = "roomy"
+	if policy.get("panel_size") == "large":
+		result["panel_size"] = "large"
+	return result
+
 
 ## Only successfully activated packages contribute entries. Never expose their factories to TITLE.
 func title_actions() -> Array[Dictionary]:
@@ -601,6 +710,7 @@ func _activate(id: String, manifest: Dictionary) -> bool:
 	for provider: String in manifest.dependencies:
 		api._dependency_operations[provider] = _entries[provider].api._story_operations
 	api._surfaces = weakref(surfaces)
+	api._frame_catalog = _frame_catalog
 	api._ui._help_settings = _ui_settings
 	api._title_slots = maxi(0, TitleActions.MAX_ACTIONS - title_actions().size())
 	var result: Variant = instance.activate(api)
@@ -610,6 +720,12 @@ func _activate(id: String, manifest: Dictionary) -> bool:
 		_issues[id] = "Activation failed: activate(api) did not return true."
 		return false
 	_entries[id] = {"entry": instance, "api": api}
+	for local_id: String in api._frame_providers:
+		var frame: Dictionary = api._frame_providers[local_id].duplicate()
+		frame["owner"] = id
+		_frame_catalog[id + "/" + local_id] = frame
+	api._window_frame_changed.connect(window_frame_changed.emit)
+	api._story_accessibility_changed.connect(story_accessibility_changed.emit)
 	return true
 
 ## Only host-managed registrations roll back. A mounted PCK and any

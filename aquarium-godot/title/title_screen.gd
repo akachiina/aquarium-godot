@@ -11,6 +11,7 @@ signal mods_requested
 signal title_mods_restored
 signal title_action_requested(id: String)
 
+const Feedback := preload("res://presentation/feedback_events.gd")
 const UiLocale := preload("res://presentation/ui_locale.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const TitleNotice := preload("res://title/title_notice.gd")
@@ -477,6 +478,7 @@ func _input(event: InputEvent) -> void:
 			int(event.physical_keycode) == int(_settings.value("keyboard_344", 0)) \
 			and event.physical_keycode != 0 and not _buttons_by_order[0].disabled:
 		get_viewport().set_input_as_handled()
+		Feedback.publish("interface", "activate")
 		_select_sound.play()
 		_open_config()
 		return
@@ -527,6 +529,7 @@ func _pressed(button: TitleButton) -> void:
 	if _opening_config or _leaving:
 		return
 	button.flash_selection()
+	Feedback.publish("interface", "activate")
 	_select_sound.play()
 	if _title_action_buttons.has(button.action):
 		title_action_requested.emit(button.action)

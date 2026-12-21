@@ -2,6 +2,7 @@ extends AudioStreamPlayer
 ## The original menus' sounds (systemse_*.ogg) on the SystemSound bus, so CONFIG's system volume rules them.
 ## One loader for every screen that plays them; a screen asks by name.
 
+const Feedback := preload("res://presentation/feedback_events.gd")
 const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const NAMES := {
 	"cursor": "systemse_cursor.ogg", "select": "systemse_select.ogg", "cancel": "systemse_cancel.ogg",
@@ -50,6 +51,7 @@ func setup(root: String) -> void:
 
 
 func cue(name: String) -> void:
+	Feedback.ui_cue(name)
 	played[name] = int(played.get(name, 0)) + 1
 	if _streams.get(name) != null and is_inside_tree():
 		stream = _streams[name]

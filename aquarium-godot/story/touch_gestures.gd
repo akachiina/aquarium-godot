@@ -28,6 +28,7 @@ const SLOT_MULTI_TAP := 9
 var _seq := {} # finger index -> {start, position, down, up}: every finger of this sequence, lifted or not
 var _held_when_second := false
 var _claimed := false
+var _flick_distance := FLICK_DISTANCE
 
 
 func cancel() -> void:
@@ -42,7 +43,7 @@ func claim() -> void:
 
 
 ## Feed every touch event; the result comes when the last finger lifts.
-func feed(event: InputEvent, now: float = Time.get_ticks_msec() / 1000.0) -> int:
+func feed(event: InputEvent, now: float = Time.get_ticks_msec() / 1000.0, shorter_flick := false) -> int:
 	if event is InputEventScreenDrag and _seq.has(event.index):
 		_seq[event.index].position = event.position
 	elif event is InputEventScreenTouch:
@@ -52,6 +53,7 @@ func feed(event: InputEvent, now: float = Time.get_ticks_msec() / 1000.0) -> int
 		if event.pressed:
 			if _lifted_all():
 				cancel()
+				_flick_distance = 44.0 if shorter_flick else FLICK_DISTANCE
 			elif _seq.size() == 1:
 				_held_when_second = now - _seq.values()[0].down >= HOLD_SECONDS
 			_seq[event.index] = {"start": event.position, "position": event.position, "down": now, "up": -1.0}
@@ -74,7 +76,7 @@ func _classify() -> int:
 	var all: Array = _seq.values()
 	if all.size() == 1:
 		var moved: Vector2 = all[0].position - all[0].start
-		if moved.length() < FLICK_DISTANCE:
+		if moved.length() < _flick_distance:
 			return -1
 		if absf(moved.x) > absf(moved.y):
 			return SLOT_RIGHT if moved.x > 0 else SLOT_LEFT

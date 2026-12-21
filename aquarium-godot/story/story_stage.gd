@@ -12,6 +12,7 @@ signal loop_requested(channel: int, name: String, target: int, initial: int, sec
 signal fade_out_requested(channel: int, seconds: float) # a loop channel, or MUSIC_CHANNEL
 signal music_volume_requested(percent: int, seconds: float)
 signal music_fade_play_requested(track: int, from_percent: int, to_percent: int, seconds: float)
+signal authored_feedback(action: String, detail: Dictionary)
 signal restored # ephemeral renderer history must not cross a load or rollback
 
 const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
@@ -576,7 +577,7 @@ func _dispatch(audible: bool) -> void:
 			and _awaited_fade < 0 and _awaited_shake < 0 and _cursor < _cues.size():
 		var cue: Dictionary = _cues[_cursor]
 		_cursor += 1
-		_run(cue, audible)
+		_run(cue, audible, true)
 	if not busy():
 		_committed = picture()
 
@@ -585,7 +586,7 @@ static func transition_frames(frames: int, speed: int) -> int:
 	return (32 - speed) * frames / 16
 
 
-func _run(cue: Dictionary, audible: bool) -> void:
+func _run(cue: Dictionary, audible: bool, live := false) -> void:
 	if audit_presentation and FidelityTrace.enabled:
 		FidelityTrace.cue("presentation_dispatched", cue)
 	if PerfCapture.current != null and not cue.has("plane"):
@@ -699,6 +700,8 @@ func _run(cue: Dictionary, audible: bool) -> void:
 					_tween(["background", axis], background[axis], target, length, cue.get("ease", 0))
 		"shake":
 			_screen_shake(cue.strength, length, cue.period)
+			if live and length > 0 and int(cue.strength) != 0 and authored_feedback.has_connections():
+				authored_feedback.emit("screen_shake", {"frames": length, "strength": absi(int(cue.strength))})
 		"layer":
 			_forget_layer(id)
 			layers[id] = _new_layer("cg", cue.x, cue.y)
@@ -813,6 +816,8 @@ func _run(cue: Dictionary, audible: bool) -> void:
 				_sound_left.append(float(length)) # the importer measured the file; WaitSE waits for it
 			if audible:
 				sound_requested.emit(cue.name, int(cue.get("volume", 100)))
+				if live and int(cue.get("volume", 100)) > 0 and authored_feedback.has_connections():
+					authored_feedback.emit("sound_effect", {"id": str(cue.name)})
 		"voice":
 			if audible:
 				script_voice_requested.emit(cue.name, int(cue.character), voice_volume)
@@ -856,7 +861,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 		"loop_stop":
 			for key: int in loops.keys():
 				if cue.key < 0 or key == cue.key:
-					if audible and length > 0:
+					if live and length > 0:
 						fade_out_requested.emit(key, length / 60.0)
 					loops.erase(key)
 					loop_levels.erase(key)
@@ -872,7 +877,7 @@ func _run(cue: Dictionary, audible: bool) -> void:
 					music_fade_play_requested.emit(music, int(cue.from), music_volume, length / 60.0)
 		"music_stop":
 			var has_music := music >= 0 or not music_asset.is_empty()
-			if audible and length > 0 and has_music:
+			if live and length > 0 and has_music:
 				fade_out_requested.emit(MUSIC_CHANNEL, length / 60.0)
 			_music_left = float(length) if has_music else 0.0
 			music_asset = ""

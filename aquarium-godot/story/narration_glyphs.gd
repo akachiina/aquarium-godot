@@ -3,6 +3,8 @@ extends RefCounted
 
 const Limits := preload("res://presentation/resource_limits.gd")
 const OUTLINE_RADIUS := 2
+# At reduced viewport sizes a one-pixel source outline can disappear on downsampling.
+const READING_OUTLINE_RADIUS := 3
 const NARRATION_INK := Color(0.12, 0.12, 0.12)
 const GRADIENTS := [Vector2i.ZERO, Vector2i(128, 0), Vector2i(64, -64), Vector2i(0, -128)]
 const WHITE_RGB := Vector3i(255, 255, 255)
@@ -14,6 +16,8 @@ var _weight := 0
 var _gradient := Vector2i.ZERO
 var _outline := OUTLINE_RADIUS
 var _shadow := 0
+var _reading_outline := Color.WHITE
+var _reading_style := false
 var _glyphs := {}
 var _ramps := {} # ink -> the shade of each coverage
 var _used := {} # [ink, codepoint], least recently used first
@@ -77,6 +81,15 @@ func set_halo(outline: int, shadow: int) -> void:
 	_outline = outline
 	_shadow = shadow
 	_clear_glyphs()
+
+
+func set_reading_style(enabled: bool, outline_color: Color) -> void:
+	if enabled == _reading_style and (not enabled or outline_color == _reading_outline):
+		return
+	_reading_style = enabled
+	_reading_outline = outline_color if enabled else Color.WHITE
+	_clear_glyphs()
+	_ramps.clear()
 
 
 func _clear_glyphs() -> void:
@@ -152,7 +165,7 @@ func _rasterize(character: int, ink: Color) -> Dictionary:
 		return {}
 	var atlas := server.font_get_texture_image(rid, _size, texture_index)
 	var region := Rect2i(server.font_get_glyph_uv_rect(rid, _size, index))
-	var padding := Vector2i.ONE * _outline
+	var padding := Vector2i.ONE * _outline_radius()
 	var mask_size := region.size + padding * 2 + Vector2i(_weight + _shadow, _shadow)
 	var mask := Image.create_empty(mask_size.x, mask_size.y, false, atlas.get_format())
 	mask.blit_rect(atlas, region, padding)
@@ -163,7 +176,11 @@ func _rasterize(character: int, ink: Color) -> Dictionary:
 	}
 
 
-## The glyph's coverage painted in `ink`, over a white square outline: each pixel is as opaque as the
+func _outline_radius() -> int:
+	return maxi(_outline, READING_OUTLINE_RADIUS) if _reading_style else _outline
+
+
+## The glyph's coverage painted in `ink`, over a contrasting square outline: each pixel is as opaque as the
 ## most opaque one within the radius. Worked on bytes, and the square's maximum in two passes: pixel by
 ## pixel this was the longest thing an advance did.
 func _outlined(mask: Image, ink: Color) -> Image:
@@ -184,10 +201,11 @@ func _outlined(mask: Image, ink: Color) -> Image:
 				for shift in range(1, mini(x, _weight) + 1):
 					coverage += int(cover[row + x - shift])
 				cover[row + x] = mini(255, coverage)
-	# CONFIG has exactly three outline radii (0, 1, 2). Expand horizontally first, then sample
-	# those rows vertically. Clamping at the padding gives the same max without a range per pixel.
+	# Native CONFIG radii are 0, 1 and 2. Only the opt-in reading palette uses the
+	# additional radius. Expand horizontally first, then sample those rows vertically.
+	var radius := _outline_radius()
 	var across := cover
-	if _outline > 0:
+	if radius > 0:
 		across = PackedByteArray()
 		across.resize(width * height)
 		for y in height:
@@ -195,10 +213,12 @@ func _outlined(mask: Image, ink: Color) -> Image:
 			var hi := lo + width - 1
 			for at in range(lo, hi + 1):
 				var peak := maxi(cover[at], maxi(cover[maxi(lo, at - 1)], cover[mini(hi, at + 1)]))
-				if _outline == 2 and peak != 255:
+				if radius >= 2 and peak != 255:
 					peak = maxi(peak, maxi(cover[maxi(lo, at - 2)], cover[mini(hi, at + 2)]))
+				if radius == 3 and peak != 255:
+					peak = maxi(peak, maxi(cover[maxi(lo, at - 3)], cover[mini(hi, at + 3)]))
 				across[at] = peak
-	var shaded := _gradient != Vector2i.ZERO
+	var shaded := _gradient != Vector2i.ZERO and not _reading_style
 	var shades := PackedByteArray() if shaded else _shades(ink)
 	var top := Vector3i.ZERO
 	var ramp := Vector3i.ZERO
@@ -219,13 +239,17 @@ func _outlined(mask: Image, ink: Color) -> Image:
 		var down := mini(height - 1, y + 1) * width
 		var far_up := maxi(0, y - 2) * width
 		var far_down := mini(height - 1, y + 2) * width
+		var outer_up := maxi(0, y - 3) * width
+		var outer_down := mini(height - 1, y + 3) * width
 		for x in width:
 			var index := row + x
 			var most := int(across[index])
-			if _outline > 0 and most != 255:
+			if radius > 0 and most != 255:
 				most = maxi(most, maxi(across[up + x], across[down + x]))
-				if _outline == 2 and most != 255:
+				if radius >= 2 and most != 255:
 					most = maxi(most, maxi(across[far_up + x], across[far_down + x]))
+				if radius == 3 and most != 255:
+					most = maxi(most, maxi(across[outer_up + x], across[outer_down + x]))
 			if _shadow > 0:
 				# Native FUN_0067cc90 unions diagonal copies of the outline, never of the shadow itself.
 				halo[index] = most
@@ -249,11 +273,11 @@ func _outlined(mask: Image, ink: Color) -> Image:
 	return Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, painted)
 
 
-## White to `ink` by coverage, as the engine itself rounds a colour into a pixel.
+## Outline to `ink` by coverage (white in Original), using the same native colour rounding.
 func _shades(ink: Color) -> PackedByteArray:
 	if not _ramps.has(ink):
 		var ramp := Image.create_empty(256, 1, false, Image.FORMAT_RGB8)
 		for covered in 256:
-			ramp.set_pixel(covered, 0, Color.WHITE.lerp(ink, covered / 255.0))
+			ramp.set_pixel(covered, 0, _reading_outline.lerp(ink, covered / 255.0))
 		_ramps[ink] = ramp.get_data()
 	return _ramps[ink]

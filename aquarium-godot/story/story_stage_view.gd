@@ -93,6 +93,8 @@ var _mosaic_capture := BackBufferCopy.new()
 var _mosaic := ColorRect.new()
 var _mask_material: ShaderMaterial
 var _size := Visuals.SCREEN
+var reduce_motion := false
+var reduce_flashes := false
 
 
 func _init() -> void:
@@ -158,7 +160,7 @@ func refresh(size: Vector2) -> void:
 		_cover.material.set_shader_parameter("invert", transition.get("invert", false))
 		_cover.material.set_shader_parameter("flip_x", transition.get("flip_x", false))
 		_cover.material.set_shader_parameter("flip_y", transition.get("flip_y", false))
-		_cover.material.set_shader_parameter("tone", Vector3.ONE if transition.get("white", false) else Vector3.ZERO)
+		_cover.material.set_shader_parameter("tone", Vector3.ONE * (0.3 if reduce_flashes else 1.0) if transition.get("white", false) else Vector3.ZERO)
 	_old.visible = transition != null and not wiping
 	_refresh_blur(size)
 	_refresh_mosaic(size)
@@ -225,14 +227,30 @@ func _refresh_mosaic(size: Vector2) -> void:
 	_mosaic.size = size
 	_mosaic.material.set_shader_parameter("extent", size)
 	_mosaic.material.set_shader_parameter("cells", (size / (1.0 + level / 4.0)).floor().max(Vector2.ONE))
-	_mosaic.material.set_shader_parameter("white", minf(1.0, level / 255.0))
+	_mosaic.material.set_shader_parameter("white", minf(1.0, level / 255.0) * (0.24 if reduce_flashes else 1.0))
 
 
 func _draw_old() -> void:
 	if _stage != null and _stage.transition != null and _stage.transition.has("from"):
-		_visuals.draw_picture(_old, _stage.transition.from, Rect2(Vector2.ZERO, _size))
+		_visuals.draw_picture(_old, paint_state(_stage.transition.from, reduce_motion, reduce_flashes), Rect2(Vector2.ZERO, _size))
 
 
 func _draw_new() -> void:
 	if _stage != null:
-		_visuals.draw_picture(_new, _stage.picture(), Rect2(Vector2.ZERO, _size))
+		_visuals.draw_picture(_new, paint_state(_stage.picture(), reduce_motion, reduce_flashes), Rect2(Vector2.ZERO, _size))
+
+
+## Scope these changes to the live view, never the runner's state, save or clock.
+static func paint_state(picture: Dictionary, motion: bool, flashes: bool) -> Dictionary:
+	var cut_motion: bool = motion and picture.get("offsets", {}).has(Stage.SCREEN_TARGET)
+	var cut_flash: bool = flashes and float(picture.get("flash", 0.0)) > 0.24
+	if not cut_motion and not cut_flash:
+		return picture
+	var shown := picture.duplicate()
+	if cut_motion:
+		var offsets: Dictionary = picture.offsets.duplicate()
+		offsets.erase(Stage.SCREEN_TARGET)
+		shown["offsets"] = offsets
+	if cut_flash:
+		shown["flash"] = 0.24
+	return shown

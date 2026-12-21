@@ -8,6 +8,11 @@ const BUILTINS := {
 	"story.hud": {"kind": "surface", "version": 1, "slots": ["story.hud/quick_actions"],
 		"actions": ["story.quick_save", "story.quick_load"],
 		"properties": {"shortcuts_scale": {"type": "number", "min": 0.8, "max": 1.5, "default": 1.0}}},
+	"story/input": {"kind": "policy", "version": 1, "fields": ["panel_reveal", "hold_ms", "advance",
+		"touch_targets", "panel_size"]},
+	"story/accessibility": {"kind": "policy", "version": 1, "fields":
+		["text_scale", "reading_palette", "reading_plate", "reduce_motion", "reduce_flashes"]},
+	"window/frame": {"kind": "policy", "version": 1, "fields": ["theme", "color", "texture", "fit"]},
 	"story.hud/quick_actions": {"kind": "slot", "version": 1, "parent": "story.hud"},
 	"config/game_preview": {"kind": "view", "version": 1,
 		"properties": {"opacity_scale": {"type": "number", "min": 0.0, "max": 1.0, "default": 1.0}}},
@@ -80,6 +85,9 @@ func add(owner: String, dependencies: Dictionary, kind: String, target: String, 
 			for slot: String in slots:
 				if slot not in contract.get("slots", []):
 					return false
+		"policy":
+			if contract.kind != "policy" or not payload is Callable or not payload.is_valid():
+				return false
 		"patch":
 			var fields: Dictionary = contract.get("properties", {})
 			if not payload is Dictionary or payload.is_empty():
@@ -115,7 +123,7 @@ func seal(order: Array[String], revisions: Dictionary, choices: ConfigFile) -> v
 			if op.kind == "extend":
 				_slots.get_or_add(op.target, []).append(op)
 				continue
-			if op.kind == "replace":
+			if op.kind in ["replace", "policy"]:
 				groups.get_or_add(op.target, []).append(op)
 				continue
 			for field: String in op.payload:
@@ -137,7 +145,7 @@ func seal(order: Array[String], revisions: Dictionary, choices: ConfigFile) -> v
 			for op: Dictionary in options:
 				ids.append(op.id)
 				claims.append(JSON.stringify([op.id, op.version, op.get("value", null),
-					revisions.get(op.owner, "") if op.kind == "replace" else ""]))
+					revisions.get(op.owner, "") if op.kind in ["replace", "policy"] else ""]))
 			claims.sort()
 			var fingerprint := JSON.stringify([key, claims]).sha256_text()
 			var decision := str(choices.get_value("surface_resolutions", fingerprint, ""))
@@ -153,7 +161,7 @@ func seal(order: Array[String], revisions: Dictionary, choices: ConfigFile) -> v
 				_note(op, "selected", key)
 		if winner.is_empty():
 			continue
-		if winner.kind == "replace":
+		if winner.kind in ["replace", "policy"]:
 			_selected[key] = winner
 		else:
 			_properties.get_or_add(winner.target, {})[winner.field] = winner.value
@@ -188,12 +196,17 @@ func property_value(target: String, key: String) -> Variant:
 	return _properties.get(target, {}).get(key, _targets[target].properties[key].default)
 
 
+func policy_reader(target: String) -> Callable:
+	var picked: Dictionary = _selected.get(target, {})
+	return picked.payload if picked.get("kind") == "policy" else Callable()
+
+
 func has_slot_content(target: String) -> bool:
 	return _sealed and _slots.has(target)
 
 
 func has_replacement(target: String) -> bool:
-	return _sealed and _selected.has(target) and not _invalid_views.has(target)
+	return _sealed and _selected.get(target, {}).get("kind") == "replace" and not _invalid_views.has(target)
 
 
 func context_for(target: String, extra := {}) -> Dictionary:
