@@ -303,7 +303,6 @@ func _refresh_locales() -> void:
 		var field := OptionButton.new()
 		field.custom_minimum_size = Vector2(420, 42)
 		field.clip_text = true
-		Kit.style_selector(field)
 		field.add_item(_localized("source_language", tr("As written by the author")))
 		field.set_item_metadata(0, "")
 		for entry in entries:

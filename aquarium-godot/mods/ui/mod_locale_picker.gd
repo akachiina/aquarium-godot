@@ -3,8 +3,6 @@ extends OptionButton
 ## underlying Japanese/English asset pack used by CONFIG.
 signal preference_failed
 
-const Kit := preload("res://mods/ui/ui_kit.gd")
-
 var _choices: Array[Dictionary]
 var _current: String
 var _persist: Callable
@@ -15,7 +13,6 @@ func setup(choices: Array[Dictionary], current: String, persist: Callable, trans
 	_current = current
 	_persist = persist
 	_translate = translate
-	Kit.style_selector(self)
 	text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	item_selected.connect(_select_locale)
 	_refresh()

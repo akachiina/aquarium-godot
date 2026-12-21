@@ -46,6 +46,7 @@ const Localized := preload("res://presentation/localized_paths.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const Preparation := preload("res://presentation/preparation.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
+const MenuTransition := preload("res://presentation/menu_transition.gd")
 const LoadTransition := preload("res://presentation/load_transition.gd")
 const ModUiBases := preload("res://presentation/ui_bases.gd")
 const ModUiType := preload("res://presentation/ui_type.gd")
@@ -358,7 +359,21 @@ func _play_mod_ui_sound(cue: String) -> void:
 func _open_mod_menu() -> void:
 	if _mods == null or not is_instance_valid(_screen) or _screen.scene_file_path != TitleScreen.resource_path:
 		return
-	_show_mod_menu()
+	_transition_mod_menu(_show_mod_menu)
+
+
+func _transition_mod_menu(swap: Callable) -> void:
+	if has_node("ModMenuTransition"):
+		return
+	var transition := MenuTransition.new()
+	transition.name = "ModMenuTransition"
+	transition.z_index = 10
+	transition.color = Color(0.0, 0.0, 0.0, 0.0)
+	add_child(transition)
+	var departing := _screen
+	transition.play(float(_settings.value("menu_animation_speed", 50)), func() -> void:
+		if _screen == departing:
+			swap.call())
 
 
 func _show_mod_menu(tab := 0) -> void:
@@ -373,7 +388,7 @@ func _show_mod_menu(tab := 0) -> void:
 	menu.add_child(sounds)
 	menu.sound_requested.connect(sounds.cue)
 	_refresh_mod_menu(menu)
-	menu.back_requested.connect(_title)
+	menu.back_requested.connect(func(): _transition_mod_menu(_title.bind("mods_return")))
 	menu.settings_requested.connect(_open_mod_settings)
 	menu.campaign_requested.connect(func(entry: String) -> void:
 		_start_story({}, entry, _mods.locale_preference("story", str(_settings.value("ui_language")))))

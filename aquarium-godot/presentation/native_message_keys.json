@@ -1,4 +1,8 @@
 {
+ "aquarium.config.font_picker.cancel": [],
+ "aquarium.config.font_picker.confirm": [],
+ "aquarium.config.font_picker.notice": [],
+ "aquarium.config.font_picker.title": [],
  "aquarium.config.mod_interface_language": [],
  "aquarium.config.source_language": [],
  "aquarium.error.opening_menu": [],

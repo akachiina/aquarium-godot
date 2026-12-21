@@ -21,6 +21,7 @@ const Notice := preload("res://presentation/system_notice.gd")
 const ConfigSlider := preload("res://config/config_slider.gd")
 const AssignmentPanel := preload("res://config/assignment_panel.gd")
 const FontColorDropdown := preload("res://config/font_color_dropdown.gd")
+const FontDialog := preload("res://config/config_font_dialog.gd")
 const ORIGIN := Vector2(0, 94)
 const TEXT_TAB := 3
 const SOUND_TAB := 4
@@ -37,7 +38,7 @@ var _tab_buttons: Array[AtlasButton] = []
 var _sounds := {}
 var _assignments: AssignmentPanel
 var _color_picker: FontColorDropdown
-var _font_picker: PopupMenu
+var _font_picker: FontDialog
 var _ducked: Array[int] = []
 var _speaker_index := -1
 var _closing := false
@@ -597,31 +598,27 @@ func _activate(binding: Dictionary) -> void:
 func _open_font_picker(trigger: Control) -> void:
 	if is_instance_valid(_font_picker):
 		return
+	_help("")
 	var choices: PackedStringArray = %TextPreview.font_choices()
 	var current: int = %TextPreview.selected_font_index(choices)
-	var picker := PopupMenu.new()
+	var picker := FontDialog.new()
 	picker.name = "FontPicker"
 	_font_picker = picker
-	add_child(picker)
-	for index in choices.size():
-		picker.add_radio_check_item(%TextPreview.default_font_name() if index == 0 else choices[index], index)
-	picker.set_item_checked(current, true)
-	picker.id_pressed.connect(func(index: int) -> void:
-		%TextPreview.select_font(choices[index])
+	picker.setup(choices, current, %TextPreview.default_font_name(),
+		_settings.value("ui_language") == "jp", %TextPreview.sample_font())
+	picker.family_confirmed.connect(func(family: String) -> void:
+		%TextPreview.select_font(family)
 		_refresh_tab()
 		%TextPreview.preview())
-	picker.popup_hide.connect(func() -> void:
+	add_child(picker)
+	picker.visibility_changed.connect(func() -> void:
+		if picker.visible:
+			return
 		_font_picker = null
 		picker.queue_free()
 		if is_instance_valid(trigger) and trigger.is_visible_in_tree():
 			trigger.grab_focus.call_deferred())
-	picker.window_input.connect(func(event: InputEvent) -> void:
-		if InputEvents.is_cancel(event):
-			picker.set_input_as_handled()
-			picker.hide())
-	picker.popup_centered_clamped(Vector2i(550, 650), 0.75)
-	picker.set_focused_item(current)
-	picker.scroll_to_item(current)
+	picker.open()
 
 
 func _perform_action(index: int) -> void:
@@ -722,7 +719,7 @@ func _input(event: InputEvent) -> void:
 	if is_instance_valid(_font_picker) and _font_picker.visible:
 		if _is_back_event(event):
 			get_viewport().set_input_as_handled()
-			_font_picker.hide()
+			_font_picker.close_requested.emit()
 		return
 	if _can_save and not _closing and not is_processing() and not %Confirmation.visible \
 			and (_assignments == null or not _assignments.is_capturing()) \

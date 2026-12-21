@@ -84,45 +84,45 @@ static func make_theme(font: Font = null) -> Theme:
 	result.set_stylebox("selected_focus", "ItemList", plate(BLUSH, 9, ROSE, 2))
 	result.set_color("font_color", "ItemList", INK)
 	result.set_color("font_selected_color", "ItemList", ROSE)
+	_style_selectors(result)
 	return result
 
-static func style_selector(field: OptionButton) -> void:
+static func _style_selectors(theme: Theme) -> void:
 	var neutral := plate(Color.WHITE, 21, LABEL_PINK, 2)
 	neutral.content_margin_left = 18
 	neutral.content_margin_right = 18
 	neutral.content_margin_top = 4
 	neutral.content_margin_bottom = 4
 	for state in ["normal", "disabled"]:
-		field.add_theme_stylebox_override(state, neutral)
+		theme.set_stylebox(state, "OptionButton", neutral)
 	var highlight := neutral.duplicate() as StyleBoxFlat
 	highlight.bg_color = BLUSH
 	for state in ["hover", "pressed", "hover_pressed"]:
-		field.add_theme_stylebox_override(state, highlight)
+		theme.set_stylebox(state, "OptionButton", highlight)
 	for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
-		field.add_theme_color_override(state, INK)
-	field.add_theme_font_size_override("font_size", 23)
+		theme.set_color(state, "OptionButton", INK)
+	theme.set_font_size("font_size", "OptionButton", 23)
 	var arrow := Image.new()
 	arrow.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"><path d="M1 1h14L8 9Z" fill="#F587AA"/></svg>')
-	field.add_theme_icon_override("arrow", ImageTexture.create_from_image(arrow))
-	field.add_theme_constant_override("arrow_margin", 16)
-	var popup := field.get_popup()
+	theme.set_icon("arrow", "OptionButton", ImageTexture.create_from_image(arrow))
+	theme.set_constant("arrow_margin", "OptionButton", 16)
 	var plate_box := plate(Color.WHITE, 12, LABEL_PINK, 2)
 	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
 		plate_box.set_content_margin(side, 8)
-	popup.add_theme_stylebox_override("panel", plate_box)
-	popup.add_theme_stylebox_override("hover", plate(SKY, 8))
-	popup.add_theme_color_override("font_color", INK)
-	popup.add_theme_color_override("font_hover_color", INK)
-	popup.add_theme_color_override("font_disabled_color", Color("#756d72"))
-	popup.add_theme_font_size_override("font_size", 23)
-	popup.add_theme_constant_override("v_separation", 14)
+	theme.set_stylebox("panel", "PopupMenu", plate_box)
+	theme.set_stylebox("hover", "PopupMenu", plate(SKY, 8))
+	theme.set_color("font_color", "PopupMenu", INK)
+	theme.set_color("font_hover_color", "PopupMenu", INK)
+	theme.set_color("font_disabled_color", "PopupMenu", Color("#756d72"))
+	theme.set_font_size("font_size", "PopupMenu", 23)
+	theme.set_constant("v_separation", "PopupMenu", 14)
 	# Use the prototype's dark ink and pink mark instead of Godot's pale
 	# radio icons (which disappear on a light popup).
 	for icon in ["radio_checked", "radio_unchecked"]:
 		var glyph := Image.new()
 		var fill := "#B14370" if icon == "radio_checked" else "none"
 		glyph.load_svg_from_string('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="5" fill="%s" stroke="#B14370" stroke-width="2"/></svg>' % fill)
-		popup.add_theme_icon_override(icon, ImageTexture.create_from_image(glyph))
+		theme.set_icon(icon, "PopupMenu", ImageTexture.create_from_image(glyph))
 
 
 static func notice(title: String, caption: String, font: Font = null) -> AcceptDialog:

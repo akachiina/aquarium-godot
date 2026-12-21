@@ -12,6 +12,7 @@ signal title_mods_restored
 
 const UiLocale := preload("res://presentation/ui_locale.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
+const TitleNotice := preload("res://title/title_notice.gd")
 const TitleButton := preload("res://title/title_button.gd")
 const ModButton := preload("res://title/mod_title_button.gd")
 const Settings := preload("res://config/settings.gd")
@@ -41,7 +42,7 @@ const CLEARED_MENU := [
 @onready var _curtain: ColorRect = %Curtain
 @onready var _cursor_sound: AudioStreamPlayer = %CursorSound
 @onready var _select_sound: AudioStreamPlayer = %SelectSound
-@onready var _message: AcceptDialog = %Message
+@onready var _message: TitleNotice = %Message
 @onready var _startup_flash: ColorRect = %StartupFlash
 
 var _catalog := Pages.new()
@@ -237,6 +238,14 @@ func _handle_restore(event: InputEvent) -> bool:
 	return false
 
 func _start_entrance(voice: AudioStreamPlayer, call: AudioStreamOggVorbis) -> void:
+	if entry_mode == "mods_return":
+		# The host's menu transition reveals the complete TITLE under its curtain.
+		_curtain.modulate.a = 0.0
+		_set_title_opacity(1.0, 1, true)
+		for button: TitleButton in _buttons_by_order:
+			button.set_entry_tick(30.0)
+		_enable_menu()
+		return
 	var entrance := create_tween().set_parallel()
 	_entrance_tween = entrance
 	var ready_signal: Signal = entrance.finished
@@ -447,7 +456,13 @@ func _pressed(button: TitleButton) -> void:
 	if button.action == "CONFIG":
 		_open_config()
 		return
-	if button.action in ["START", "EXTRA", "BONUS", "MOD"]:
+	if button.action == "MOD":
+		_leaving = true
+		set_config_overlay(true)
+		# MOD is a port menu; its host owns both halves of the screen fade.
+		mods_requested.emit()
+		return
+	if button.action in ["START", "EXTRA", "BONUS"]:
 		_leaving = true
 		if int(_settings.value("system_voice_enabled")) == 545:
 			if button.action == "START":
@@ -457,16 +472,13 @@ func _pressed(button: TitleButton) -> void:
 				bonus_voice_requested.emit() # The bonus greeting outlives the title screen.
 		set_config_overlay(true)
 		# This is the script's black fade, not a menu animation. Keep its 2:1 tick ratio to Wait(100, 0).
-		var ticks := 30 if button.action in ["BONUS", "MOD"] else EXIT_FADE_TICKS
+		var ticks := 30 if button.action == "BONUS" else EXIT_FADE_TICKS
 		var fade := create_tween()
 		fade.tween_method(_set_exit_fade.bind(ticks), 0.0, float(ticks), ticks / 60.0)
 		await fade.finished
 		%Video.set_playback_active(false) # title.bin deletes the movie object before Wait(100, 0).
 		if button.action == "BONUS":
 			bonus_requested.emit() # Bank 4 opens the gallery directly after clearing the title.
-			return
-		if button.action == "MOD":
-			mods_requested.emit()
 			return
 		# title.bin explicitly waits a second on black after the title transition. Mode 0 accepts advance.
 		_opening_extra = button.action == "EXTRA"
@@ -520,8 +532,7 @@ func cancel_start() -> void:
 
 
 func show_message(message: String) -> void:
-	_message.dialog_text = message
-	_message.popup_centered()
+	_message.show_message(message)
 
 
 func _open_config() -> void:

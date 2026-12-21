@@ -139,7 +139,6 @@ func make_selector() -> OptionButton:
 	var sound := _sound
 	var control := OptionButton.new()
 	control.theme = make_theme()
-	Kit.style_selector(control)
 	control.custom_minimum_size.y = 48
 	control.item_selected.connect(func(_index: int):
 		if sound.is_valid(): sound.call("select"))

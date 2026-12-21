@@ -2,6 +2,7 @@
 
 [ext_resource type="Script" uid="uid://yby6hxrx1u4p" path="res://title/title_screen.gd" id="1"]
 [ext_resource type="Script" uid="uid://dicjoggdnvm56" path="res://presentation/movie.gd" id="2"]
+[ext_resource type="Script" path="res://title/title_notice.gd" id="3"]
 
 [node name="TitleScreen" type="Control" unique_id=711878636]
 layout_mode = 3
@@ -71,3 +72,4 @@ unique_name_in_owner = true
 [node name="Message" type="AcceptDialog" parent="." unique_id=1898871368]
 unique_name_in_owner = true
 title = "AQUARIUM"
+script = ExtResource("3")
