@@ -80,6 +80,7 @@ var _ages := {} # effect layer id -> frames its .spm sequence has been running
 var _movie_ages := {} # movie layer id -> engine frames it has played (the model's clock, not the decoder's)
 var _awaited_movie := -1 # the movie the timeline waits for
 var _captured := {} # [layer, axis, symbol] -> what a standing sprite's position read as
+var _awaited_object := -1 # the layer whose finite motion the timeline waits for
 var _awaited_fade := -1 # the layer whose fade the timeline waits for
 var _awaited_shake := -1 # the layer whose shake the timeline waits for
 var _movie_click := false # a click may end that wait
@@ -332,7 +333,8 @@ func play(cues: Array) -> void:
 
 ## True while cues still hold the text back.
 func busy() -> bool:
-	return _blocked > 0.0 or _waiting or _awaited != null or _awaited_movie >= 0 or _awaited_fade >= 0 or _awaited_shake >= 0 or _cursor < _cues.size()
+	return _blocked > 0.0 or _waiting or _awaited != null or _awaited_movie >= 0 or _awaited_object >= 0 \
+		or _awaited_fade >= 0 or _awaited_shake >= 0 or _cursor < _cues.size()
 
 
 ## True while anything is on its way somewhere. Pulses, which never end, are reported by pulsing().
@@ -366,6 +368,9 @@ func advance(frames: float) -> void:
 			_dispatch(true)
 		elif _awaited_movie >= 0 and _movie_done(_awaited_movie):
 			_awaited_movie = -1
+			_dispatch(true)
+		elif _awaited_object >= 0 and not _object_moving(_awaited_object):
+			_awaited_object = -1
 			_dispatch(true)
 		elif _awaited_fade >= 0 and not _fading(_awaited_fade):
 			_awaited_fade = -1
@@ -519,8 +524,9 @@ func _stop_waiting() -> void:
 	if _awaited_movie >= 0:
 		_movie_ages[_awaited_movie] = float(layers[_awaited_movie].frames)
 		_awaited_movie = -1
-	if _awaited_fade >= 0:
+	if _awaited_object >= 0 or _awaited_fade >= 0:
 		_settle_layers()
+		_awaited_object = -1
 		_awaited_fade = -1
 	if _awaited_shake >= 0:
 		_jitters = _jitters.filter(func(jitter: Dictionary) -> bool: return jitter.target != _awaited_shake)
@@ -555,12 +561,14 @@ func _clear_passing() -> void:
 	_waiting = false
 	_awaited = null
 	_awaited_movie = -1
+	_awaited_object = -1
 	_awaited_fade = -1
 	_awaited_shake = -1
 
 
 func _dispatch(audible: bool) -> void:
-	while _blocked <= 0.0 and not _waiting and _awaited == null and _awaited_movie < 0 and _awaited_fade < 0 and _awaited_shake < 0 and _cursor < _cues.size():
+	while _blocked <= 0.0 and not _waiting and _awaited == null and _awaited_movie < 0 and _awaited_object < 0 \
+			and _awaited_fade < 0 and _awaited_shake < 0 and _cursor < _cues.size():
 		var cue: Dictionary = _cues[_cursor]
 		_cursor += 1
 		_run(cue, audible)
@@ -735,6 +743,9 @@ func _run(cue: Dictionary, audible: bool) -> void:
 			if cue.get("packed_texture", false):
 				layers[id]["packed_texture"] = true
 				layers[id]["behind_sprites"] = cue.behind_sprites
+		"wait_object":
+			if _object_moving(id):
+				_awaited_object = id
 		"wait_fade":
 			if layers.has(id) and _fading(id):
 				_awaited_fade = id
@@ -970,6 +981,11 @@ func _layer_moving(id: int) -> bool:
 		or _property_moving(id, "jitter")
 
 
+## A script wait checks only the named object. Persistent SPM loops are not a finite motion.
+func _object_moving(id: int) -> bool:
+	return layers.has(id) and (_layer_moving(id) or _queues.has(id))
+
+
 ## A cue for a plane other than the viewer's runs on that plane's own stage; this one only waits.
 func _run_on_plane(cue: Dictionary, audible: bool) -> void:
 	var inner := cue.duplicate()
@@ -1049,6 +1065,8 @@ func _forget_layer(id: int) -> void:
 	_movie_ages.erase(id)
 	if _awaited_movie == id:
 		_awaited_movie = -1
+	if _awaited_object == id:
+		_awaited_object = -1
 	if _awaited_fade == id:
 		_awaited_fade = -1
 	if _awaited_shake == id:

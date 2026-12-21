@@ -11,6 +11,10 @@ const THEORA_START_WINDOW := 6.0 # Native playback cannot catch up with an earli
 # A seek at the end of a reordered WMV can yield only the decoder's black preroll picture.
 # Decode a short tail to *completion*, not a guessed frame before the end.
 const TERMINAL_PREROLL_MS := 1000
+# All authored frames of this embedded clip have picture, including its first
+# frame. VLC can expose a black initialization image before it decodes one.
+# Do not infer this for other clips: authored black must still be drawn.
+const CHIBI_WMV := "sdcg01b_movie2.wmv"
 
 var _root := ""
 var _views := {} # view key -> {reader|player, texture, frame, used, age}
@@ -76,7 +80,32 @@ func texture(canvas: Node, layer: Dictionary, slot := 0) -> Texture2D:
 					(view.texture as ImageTexture).update(image)
 				view.frame = wanted
 		return view.texture
-	return view.player.texture() if view.player.is_inside_tree() else null
+	return _display_video(view, name)
+
+
+func _display_video(view: Dictionary, name: String) -> Texture2D:
+	if not is_instance_valid(view.player) or not view.player.is_inside_tree():
+		return null
+	var frame: Texture2D = view.player.texture()
+	if frame != null and name == CHIBI_WMV and not view.get("picture_started", false):
+		if not _has_start_picture(view.player.snapshot()):
+			return null
+		view["picture_started"] = true
+	return frame
+
+
+## A handful of points inside the known bright picture distinguish the decoder's
+## blank startup image without a readback from the GPU or a full-frame scan.
+static func _has_start_picture(image: Image) -> bool:
+	if image == null or image.is_empty():
+		return false
+	var extent := Vector2(image.get_size() - Vector2i.ONE)
+	for sample: Vector2 in [Vector2(0.5, 0.5), Vector2(0.25, 0.25), Vector2(0.75, 0.25),
+			Vector2(0.25, 0.75), Vector2(0.75, 0.75)]:
+		var pixel := image.get_pixelv(Vector2i(extent * sample))
+		if maxf(pixel.r, maxf(pixel.g, pixel.b)) > 0.04:
+			return true
+	return false
 
 
 ## A crossfade's outgoing picture belongs to the stage just drawn. Do not reopen a movie
@@ -95,7 +124,7 @@ func snapshot(source: CanvasItem, outgoing: CanvasItem, layers: Dictionary) -> v
 				var texture := _native_frame(player as VideoStreamPlayer)
 				if texture != null:
 					image = texture.get_image()
-			elif is_instance_valid(player) and player.texture() != null:
+			elif _display_video(_views[key], str(layer.name)) != null:
 				image = player.snapshot()
 			if image != null and not image.is_empty():
 				stills[slot] = ImageTexture.create_from_image(image)

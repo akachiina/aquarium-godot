@@ -271,9 +271,9 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 					and _camera(args[4], "y"):
 				var icon := {"c": "icon", "id": args[0], "name": str(args[1]).to_lower(), "page": args[2],
 					"x": args[3], "y": args[4]}
-				# Objects created without flags (e.g. the three animated cast members on the ship)
-				# appear immediately; unlike emotion marks, these scripts never fade them in.
-				if args[5] == 0:
+				# The ship cast (0) and screen-fixed animated illustrations (9) are
+				# visible on creation. A scripted alpha change can still override this.
+				if args[5] in [0, 9]:
 					icon["visible_on_create"] = true
 				# Flag bit 8 (the 24 scripted uses of 8 | 1, like the pictures and movies that carry it) pins the
 				# object to the screen; the marks of the emotion macros (flag 1) follow the camera's world.
@@ -369,7 +369,10 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 			if _ints(args, [0, 1, 3, 4, 5]):
 				return {"c": "alpha", "id": args[0], "frames": frames(args[1]), "to": args[3],
 					"queue": args[4] != 0, "wait": args[5] != 0}
-		0x1AE, 0x1B0: # holds the layer's queue until the layer is still (0x1AE: whatever it is doing; FUN_00652670)
+		0x1AE: # FUN_00652670: 0 holds the script (wait mode 0x80000); nonzero holds only the object's queue.
+			if _ints(args, [0, 1]):
+				return {"c": "wait_object" if args[1] == 0 else "sync", "id": args[0]}
+		0x1B0:
 			if _ints(args, [0, 1]):
 				return {"c": "sync", "id": args[0]}
 		# The same for one property (0x1AE plus the engine's number for it). With 0 the script itself
