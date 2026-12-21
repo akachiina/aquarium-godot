@@ -88,6 +88,18 @@ from it ^^
 
 ### Legal
 
+> [!WARNING]
+> This is an unofficial, non-profit fan project and is not affiliated with,
+> endorsed by, or sponsored by Entergram, COVER Corporation, or hololive production.
+>
+> All rights to the original AQUARIUM (あくありうむ。), including its characters,
+> artwork, music, voice recordings, and other copyrighted materials, belong
+> to their respective rights holders.
+>
+> This project does not distribute the original game files and is not intended
+> to replace the original commercial release. Users must provide their own
+> legally obtained copy of the game.
+
 AQUARIUM and all of its assets are © COVER Corp. and © ENTERGRAM. This is an unofficial
 fan-made port, not affiliated with or endorsed by the original rights holders. You need your
 own copy of the game.
@@ -117,8 +129,7 @@ way the original draws them. They are listed with their origin in
 ### Thanks
 
 Special thanks to **[KDW](https://github.com/kdw-code)** for sharing research, tools and
-knowledge about the NeXAS engine.
-
+knowledge about the NeXAS engine, and **[User17055](https://github.com/User17055)**, for helping me out during the development of this project.
 <hr>
 
 <p align="center"><sub>This repository was created on December 1st, Minato Aqua's
