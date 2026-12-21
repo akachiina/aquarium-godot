@@ -47,6 +47,7 @@ const Localized := preload("res://presentation/localized_paths.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const Preparation := preload("res://presentation/preparation.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
+const CursorIdle := preload("res://presentation/cursor_idle.gd")
 const EmbeddedCursor := preload("res://presentation/embedded_cursor.gd")
 const MenuTransition := preload("res://presentation/menu_transition.gd")
 const LoadTransition := preload("res://presentation/load_transition.gd")
@@ -79,6 +80,7 @@ var _cached_config_language := ""
 var _preparation := Preparation.new()
 var _story_shown := false # coming back to the title from the story drops what it showed
 var _cursor_atlas: SpritePages
+var _cursor_idle := CursorIdle.new()
 var _save_menu: SaveMenu
 var _cached_save_menu: SaveMenu
 var _cached_save_language := ""
@@ -1462,7 +1464,13 @@ func _on_go_back() -> void:
 	(popup if popup != null else window).push_input(cancel, true)
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_RESUMED:
+		_cursor_idle.reset()
+
+
 func _on_focus(focused: bool) -> void:
+	_cursor_idle.reset()
 	# The cover owns the master mute until it is dismissed, even through a focus change.
 	if not has_node("PanicCover"):
 		_settings.set_focused(focused)
@@ -1487,6 +1495,7 @@ func _apply_cache_size() -> void:
 
 
 func _apply_cursor() -> void:
+	_cursor_idle.reset()
 	if _cursor_atlas == null:
 		var atlas := SpritePages.new()
 		if not atlas.open(_assets.root.path_join("system/mousecursor.spm")):
@@ -1503,14 +1512,22 @@ func _apply_cursor() -> void:
 	_apply_mouse_mode(get_window().has_focus())
 
 
-func _process(_delta: float) -> void:
+func _update_game_cursor(pointer: Vector2, focused: bool, now_usec: int) -> void:
 	var cursor: TextureRect = $GameCursor
-	var pointer := get_local_mouse_position()
-	cursor.visible = cursor.texture != null and not has_node("PanicCover") \
-		and get_window().has_focus() and Rect2(Vector2.ZERO, size).has_point(pointer)
+	var eligible := cursor.texture != null and focused and not has_node("PanicCover") \
+		and Rect2(Vector2.ZERO, size).has_point(pointer)
+	var opacity := _cursor_idle.opacity(pointer, now_usec, eligible)
+	cursor.visible = opacity > 0.0
 	if cursor.visible:
+		cursor.self_modulate.a = opacity
 		cursor.position = pointer
 	EmbeddedCursor.sync(get_window(), cursor)
+
+
+func _process(_delta: float) -> void:
+	# Follow wall time, not the narrative's fast-forward clock. Sampling the
+	# existing pointer also covers motion routed to an embedded modal window.
+	_update_game_cursor(get_local_mouse_position(), get_window().has_focus(), Time.get_ticks_usec())
 	# At the title and in the menus nothing else drives what was prepared ahead.
 	if _screen != null and _screen.scene_file_path != StoryScreen.resource_path:
 		_saves.cards.pump()

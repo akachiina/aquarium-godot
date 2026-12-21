@@ -39,6 +39,7 @@ static func _sync_windows(windows: Array[Window], cursor: TextureRect, drawn: bo
 				var overlay := layer.get_child(0) as TextureRect
 				if overlay.texture != cursor.texture:
 					overlay.texture = cursor.texture
+				overlay.self_modulate = cursor.modulate * cursor.self_modulate
 				overlay.position = local_xform.origin
 				overlay.scale = local_xform.get_scale()
 				overlay.size = cursor.size
