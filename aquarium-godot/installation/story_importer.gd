@@ -53,6 +53,9 @@ static func ensure(root: String, language: String, scene := SCENE) -> Dictionary
 	var built := build_scene(root, language, scene)
 	if not built.ok:
 		return built
+	var validation := GraphData.validate(built.manifest)
+	if not validation.is_empty():
+		return {"ok": false, "error": "%s: %s" % [path, validation]}
 	var written := _write(built.manifest, path)
 	if not written.is_empty():
 		return {"ok": false, "error": written}

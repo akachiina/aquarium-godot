@@ -3,10 +3,10 @@ extends RefCounted
 ## Nodes: line, choice, pass (only changes the picture), transfer (to another scene), title (back to the title screen), end, gap.
 
 # Bump whenever the importer or its command classification changes: it is what retires cached manifests.
-const VERSION := 101
+const VERSION := 102
 
-# The fields of the standing sprite cues. An offset (OFFSET) may be a number, relative to the
-# camera, or absent to keep what the sprite has.
+# The fields of standing sprite cues. OFFSET can keep the current coordinate,
+# specify a fixed position, or refer to the camera or to a standing sprite.
 const OFFSET := -1
 const STAND_FIELDS := {
 	"stand": {"place": TYPE_INT, "row": TYPE_INT, "character": TYPE_INT, "file": TYPE_STRING, "page": TYPE_INT,
@@ -34,6 +34,14 @@ func parse(text: String) -> String:
 	if json.parse(text) != OK or not json.data is Dictionary:
 		return "not a JSON object"
 	var data: Dictionary = json.data
+	var problem := validate(data)
+	if problem.is_empty():
+		manifest = _with_integers(data)
+	return problem
+
+
+## Check the same schema before publishing generated data and after reading it.
+static func validate(data: Dictionary) -> String:
 	if not _is_integer(data.get("version")) or int(data.version) != VERSION:
 		return "importer version differs"
 	if not data.get("sha256") is String or not data.get("scene") is String \
@@ -43,7 +51,6 @@ func parse(text: String) -> String:
 		var problem := _node_problem(data.nodes[index], data.nodes)
 		if not problem.is_empty():
 			return "node %d: %s" % [index, problem]
-	manifest = _with_integers(data)
 	return ""
 
 
@@ -99,9 +106,33 @@ static func _is_field(cue: Dictionary, field: String, type: int) -> bool:
 		TYPE_INT:
 			return _is_integer(value)
 		OFFSET:
-			return value == null or _is_integer(value) \
-				or (value is Dictionary and value.get("camera") is String and _is_integer(value.get("offset")))
+			return value == null or stand_coordinate(value, field)
 	return typeof(value) == type
+
+
+## The expression shapes emitted by the evaluator and resolved by StoryStage.
+static func stand_coordinate(value: Variant, axis: String) -> bool:
+	if _is_integer(value):
+		return true
+	if not value is Dictionary or not _is_integer(value.get("offset")):
+		return false
+	if value.has("camera"):
+		return value.camera == axis and value.size() == 2
+	if not _is_integer(value.get("stand")) or value.get("axis") != axis:
+		return false
+	for key: Variant in value:
+		match key:
+			"stand", "axis", "offset":
+				pass
+			"target", "minus_target":
+				if not value[key] is bool:
+					return false
+			"minus":
+				if value[key] not in ["x", "y"]:
+					return false
+			_:
+				return false
+	return not (value.get("target", false) and value.get("minus_target", false))
 
 
 static func _is_target(value: Variant, nodes: Array) -> bool:

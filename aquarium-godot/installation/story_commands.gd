@@ -2,6 +2,7 @@ extends RefCounted
 ## Turns each native call of a story into a presentation cue. Script functions never reach this table:
 ## the importer evaluates them. Anything unknown stops the story.
 
+const GraphData := preload("res://story/story_graph_data.gd")
 const MESSAGE := 0x7F
 const PLAY_MOVIE := 0x3 # without the bundled VLC decoder it has no cue, and is noted as a gap
 const ADD_MESSAGE := 0x82 # AddMessage(text): more text for the message that is up (FUN_0064a6b0)
@@ -498,7 +499,8 @@ static func cue(target: int, args: Array, catalog := {}) -> Variant:
 				return {"c": "stand_erase", "place": args[0], "to": args[1] if args[1] >= 1 and args[1] <= 8 else 0,
 					"frames": frames(args[2] & 0xFFFF), "ease": args[2] >> 16, "wait": args[3] == 0}
 		0x125: # place, duration, offset x, offset y (99999 keeps), queued, wait
-			if args.size() == 6 and _ints(args, [0, 1, 4, 5]) and _camera(args[2], "x") and _camera(args[3], "y"):
+			if args.size() == 6 and _ints(args, [0, 1, 4, 5]) \
+					and GraphData.stand_coordinate(args[2], "x") and GraphData.stand_coordinate(args[3], "y"):
 				return {"c": "stand_move", "place": args[0], "x": _kept(args[2]), "y": _kept(args[3]),
 					"frames": frames(args[1] & 0xFFFF), "ease": args[1] >> 16, "queued": args[4] != 0,
 					"wait": args[5] != 0}
