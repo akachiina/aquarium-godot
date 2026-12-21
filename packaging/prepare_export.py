@@ -16,14 +16,14 @@ TARGETS = {
     "macos": ("macOS", "Aquarium.app"), "ios": ("iOS", "Aquarium.xcodeproj"),
     "web": ("Web", "index.html"),
 }
-def render(target, icons, version_code=None, version_name=None):
+def render(target, icons, version_code=None, version_name=None, bundled_mods=False):
     platform, filename = TARGETS[target]
     options = {}
     exclude = "tests/*,tools/*"
     if target == "android":
         exclude += ",addons/godot-vlc/bin/win-x64/*,addons/godot-vlc/bin/linux-x64/*"
         options.update({
-            "gradle_build/use_gradle_build": False, "architectures/armeabi-v7a": False,
+            "gradle_build/use_gradle_build": False, "permissions/vibrate": True, "architectures/armeabi-v7a": False,
             "architectures/arm64-v8a": True, "architectures/x86": False, "architectures/x86_64": False,
             "package/unique_name": ANDROID_ID,
             "package/name": NAME, "package/signed": False,
@@ -56,6 +56,8 @@ def render(target, icons, version_code=None, version_name=None):
     head = {"name": platform, "platform": platform,
             "export_path": "../" + filename, "runnable": False, "export_filter": "all_resources",
             "include_filter": "*.spm,*.json,*.csv,*.bin,*.txt,*.png,*.ogg,*.tsv,*.dat", "exclude_filter": exclude}
+    if bundled_mods:
+        head["include_filter"] += ",bundled_mods/*.zip"
     def section(fields):
         return "".join(f"{key}={json.dumps(value, ensure_ascii=False)}\n" for key,value in fields.items())
     return "[preset.0]\n" + section(head) + "\n[preset.0.options]\n" + section(options)
@@ -85,6 +87,8 @@ def main():
     p.add_argument("project", type=Path)
     p.add_argument("target", choices=TARGETS)
     p.add_argument("--icons", type=Path, help="Private external directory produced by prepare_icon.py")
+    p.add_argument("--bundled-mod", type=Path, action="append", default=[],
+                   help="Include a separately built mod ZIP, installed disabled on first boot")
     p.add_argument("--version-code", type=int, help="Explicit Android versionCode")
     p.add_argument("--version-name", help="Explicit Android versionName")
     p.add_argument("--android-offline-previous", type=Path,
@@ -129,8 +133,19 @@ def main():
         p.error("stage already contains an export preset")
     if icons and args.target in ("windows", "linux", "macos", "web"):
         stage_window_icon(args.project, icons / "icon.png")
+    seen = set()
+    for package in args.bundled_mod:
+        if not package.is_file() or package.suffix != ".zip" or package.name in seen:
+            p.error("--bundled-mod must be a unique packaged mod ZIP")
+        seen.add(package.name)
+    if seen:
+        bundled = args.project / "bundled_mods"
+        bundled.mkdir()
+        for package in args.bundled_mod:
+            with package.open("rb") as source, (bundled / package.name).open("xb") as destination:
+                shutil.copyfileobj(source, destination)
     with (args.project/"export_presets.cfg").open("x") as f:
-        f.write(render(args.target, icons, args.version_code, args.version_name))
+        f.write(render(args.target, icons, args.version_code, args.version_name, bool(seen)))
 
 if __name__ == "__main__":
     main()

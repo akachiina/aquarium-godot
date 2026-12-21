@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "io.github.akachiina.aquarium_qol",
+  "title": "AQUARIUM QoL",
+  "author": "Chiina",
+  "description": "Experimental touch, readability, and haptic options for AQUARIUM. Hold an edge to open the original story panels, adjust dialogue readability, or customize the margins around the game.",
+  "version": "0.7.1",
+  "api": "0.7",
+  "entry": "entry.gd",
+  "dependencies": []
+}
