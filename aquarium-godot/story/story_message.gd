@@ -4,9 +4,12 @@ extends Node2D
 ## Durations from the engine, `speed` being CONFIG's "Textbox" from 0 to 32: the window takes 32 - speed
 ## frames (FUN_0067ff70) and the text left behind by an advance 6 (32 - speed) / 16 (FUN_00681580).
 
+const Portrait := preload("res://story/story_portrait.gd")
+
 var speed := 16
 var alpha := 0.0 # of the window and everything in it
 var left := 0.0 # of the text being left behind
+var portrait := Portrait.new()
 var _wanted := false
 var _box := Node2D.new()
 var _texts: Array[Node2D] = [Node2D.new(), Node2D.new()] # the current one and the one left behind
@@ -17,6 +20,7 @@ var _paint_text := Callable()
 
 func _init() -> void:
 	add_child(_box)
+	add_child(portrait)
 	_box.draw.connect(func() -> void:
 		if _paint_box.is_valid():
 			_paint_box.call(_box))
@@ -65,6 +69,7 @@ func hurry() -> void:
 
 
 func advance(frames: float) -> void:
+	portrait.advance(frames)
 	var window_frames := maxf(32 - speed, 1)
 	alpha = move_toward(alpha, 1.0 if _wanted else 0.0, frames / window_frames)
 	left = move_toward(left, 0.0, frames / maxf((32 - speed) * 6 / 16, 1))
@@ -72,7 +77,7 @@ func advance(frames: float) -> void:
 
 
 func moving() -> bool:
-	return alpha != (1.0 if _wanted else 0.0) or left > 0.0
+	return alpha != (1.0 if _wanted else 0.0) or left > 0.0 or portrait.moving()
 
 
 ## True while the old text is still there: the new one has not started.

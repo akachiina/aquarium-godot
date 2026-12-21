@@ -43,7 +43,7 @@ var _dialog: ConfirmationDialog
 var _dialog_title: Label
 var _dialog_body: Label
 var _dialog_scrim: ColorRect
-var _dialog_copy: Control
+var _dialog_copy: VBoxContainer
 var _pages: Array[Control] = []
 var _tab_buttons: Array[Button] = []
 var _tab_indices: Array[int] = []
@@ -593,18 +593,17 @@ func _ready() -> void:
 		var frame := Kit.UiBases.stylebox("dialog.frame", Rect2(74, 52, 74, 52))
 		frame.region_rect = Rect2(60, 32, 720, 316)
 		_dialog.add_theme_stylebox_override("panel", frame)
-	_dialog_copy = Control.new()
+	# AcceptDialog reserves space for its buttons using the minimum size of
+	# its direct children. Let the wrapped labels contribute to that size.
+	_dialog_copy = VBoxContainer.new()
 	_dialog_copy.custom_minimum_size = Vector2(620, 172)
-	var dialog_copy := VBoxContainer.new()
-	_dialog_copy.add_child(dialog_copy)
-	dialog_copy.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dialog_copy.alignment = BoxContainer.ALIGNMENT_CENTER
-	dialog_copy.add_theme_constant_override("separation", 16)
+	_dialog_copy.alignment = BoxContainer.ALIGNMENT_CENTER
+	_dialog_copy.add_theme_constant_override("separation", 16)
 	_dialog_title = Kit.heading("", 46)
 	_dialog_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_dialog_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	dialog_copy.add_child(_dialog_title)
-	_dialog_body = _text(dialog_copy, "", 24)
+	_dialog_copy.add_child(_dialog_title)
+	_dialog_body = _text(_dialog_copy, "", 24)
 	_dialog_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_dialog.add_child(_dialog_copy)
 	_dialog.visibility_changed.connect(func(): _dialog_scrim.visible = _dialog.visible)
@@ -1029,6 +1028,13 @@ func _confirm(message: String, action: Callable, body := "") -> void:
 	_dialog_title.text = message
 	_dialog_body.text = body
 	_dialog_body.visible = not body.is_empty()
+	# Shape the labels at the final content width before Godot sizes the
+	# popup, including when a long warning follows a short one.
+	var frame := _dialog.get_theme_stylebox("panel")
+	var width := maxf(_dialog_copy.custom_minimum_size.x, _dialog.min_size.x - frame.get_minimum_size().x)
+	for label: Label in [_dialog_title, _dialog_body]:
+		label.size.x = width
+		label.get_line_count()
 	if not _dialog.confirmed.is_connected(_accept): _dialog.confirmed.connect(_accept)
 	_dialog.popup_centered()
 

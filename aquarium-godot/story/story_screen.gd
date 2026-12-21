@@ -65,7 +65,6 @@ var _bgm_menu_open := false
 var _message_icons: MessageIcons
 var _dialogue := DialogueView.new()
 var _visuals := Visuals.new()
-var _window_portrait: Texture2D
 var _message_window := SpritePages.new()
 var _runner: Runner
 var _upcoming := {} # what the next advance would bring
@@ -584,7 +583,10 @@ func _process(delta: float) -> void:
 			return
 		_show_line()
 	if _message.moving():
+		var holding := _message.holding()
 		_message.advance(minf(delta, 1.0 / 30.0) * 60.0)
+		if holding and not _message.holding():
+			queue_redraw()
 	if presenting():
 		return
 	if not previous_info.is_empty():
@@ -1862,7 +1864,13 @@ func refresh_save_ui(loaded: bool) -> void:
 func _draw() -> void:
 	if _font == null or _line().is_empty() or _unshown:
 		return
-	_message.present(_message_wanted(), _message_instant, not _stage.window)
+	var wanted := _message_wanted()
+	_message.present(wanted, _message_instant, not _stage.window)
+	var face := ""
+	if wanted and not presenting() and not _message.holding() and _runner.choice.is_empty():
+		face = _stage.window_portrait(_line())
+	_message.portrait.scale = size / SCREEN
+	_message.portrait.present(face, _message.speed, _message_instant or _speed_mode == "skip_speed")
 	_message_instant = false
 	if not is_processing() and (_message.moving() or ((_rule_snap or _rule_alpha.is_empty())
 			and _line_rules_visible() and not _dialogue.underline_rows().is_empty())):
@@ -1905,13 +1913,6 @@ func _paint_text(canvas: CanvasItem) -> void:
 		return
 	if presenting():
 		return
-	var face := _stage.window_portrait(_line())
-	_window_portrait = Visuals.portrait("b" + face) if not face.is_empty() else null
-	if _window_portrait != null:
-		# Window origin (0,720) plus system.dat columns 366/367.
-		canvas.draw_texture(_window_portrait, Vector2(-70, 738))
-		if FidelityTrace.enabled:
-			FidelityTrace.record("draw_submitted", "face/b" + face, {"type": "message_portrait"}, true)
 	if _line_rules_visible():
 		for row: int in _rule_alpha:
 			var origin := _rule_origin + Vector2(0, _dialogue.body_row_spacing() * row)
