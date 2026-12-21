@@ -7,7 +7,7 @@ const API := "0.7"
 const COMPATIBLE_APIS := ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7"]
 const CAPABILITIES := [
 	"assets.textures", "assets.audio", "assets.original_visuals", "assets.original_sprites", "assets.texture_override", "assets.optional_visual_priority",
-	"media.native_video", "mod.compatibility", "mod.services", "mod.data", "ui.kit", "ui.controls", "ui.settings", "ui.settings_feedback",
+	"media.native_video", "mod.compatibility", "mod.services", "mod.data", "ui.kit", "ui.controls", "ui.settings", "ui.settings_feedback", "ui.title_actions", "ui.title_button", "ui.help",
 	"story.campaigns", "story.branch", "story.variants", "story.conditions", "story.notifications", "story.native_texture", "story.native_audio", "story.original_effects", "story.installed_presentation", "story.choice_options", "story.composition", "story.cross_campaign", "story.compatibility", "story.state", "localization", "localization.textures", "localization.regions", "localization.native_strings", "localization.fonts", "localization.story_layout"
 ]
 const MAX_BYTES := 64 * 1024

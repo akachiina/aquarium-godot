@@ -28,7 +28,6 @@ const FAMILIES := {
 var _spec: Dictionary
 var _art_backed := false
 var _selected := false
-var _glow: Glow
 
 
 func setup(family: String, caption: String, action: Callable, sound: Callable, selected := false, layout := {}) -> void:
@@ -40,10 +39,9 @@ func setup(family: String, caption: String, action: Callable, sound: Callable, s
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	var idle: String = _spec.idle
 	var active: String = _spec.selected
-	_art_backed = Bases.available(idle) and Bases.available(active) 		and Bases.texture(idle) != null and Bases.texture(active) != null
-	if _art_backed:
-		_glow = Glow.new()
-		add_child(_glow)
+	_art_backed = Bases.available(idle) and Bases.available(active) \
+		and Bases.texture(idle) != null and Bases.texture(active) != null
+	Glow.attach(self)
 	pressed.connect(func():
 		if sound.is_valid():
 			sound.call("select")
@@ -88,8 +86,8 @@ func _refresh() -> void:
 	for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
 		add_theme_color_override(state, ink)
 	add_theme_color_override("font_disabled_color", ink.lerp(Color("#7c6870"), 0.38))
-	if _glow != null:
-		_glow.set_plate(base as StyleBoxTexture)
+	if _art_backed:
+		add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	else:
 		var focus := _fallback(content)
 		focus.draw_center = false

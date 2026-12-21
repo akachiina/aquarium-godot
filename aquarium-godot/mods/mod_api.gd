@@ -7,6 +7,7 @@ const Composition := preload("res://mods/mod_story_composition.gd")
 const Campaigns := preload("res://mods/mod_campaigns.gd")
 const UiRegions := preload("res://mods/ui/mod_ui_regions.gd")
 const InstallerArt := preload("res://installation/ui/installer_art.gd")
+const TitleActions := preload("res://mods/mod_title_actions.gd")
 const ModUi := preload("res://mods/ui/mod_ui.gd")
 const EffectsCatalog := preload("res://mods/mod_effect_catalog.gd")
 const VisualCatalog := preload("res://mods/mod_visual_catalog.gd")
@@ -28,6 +29,8 @@ var _ui: ModUi
 var _locales := Campaigns.Locales.new()
 var _registration_open := true
 var _settings_page := Callable()
+var _title_actions := {}
+var _title_slots := TitleActions.MAX_ACTIONS
 var _localized_textures := {}
 var _visual_overrides := {}
 var _locale_fonts := {}
@@ -162,6 +165,16 @@ func register_settings_page(factory: Callable) -> bool:
 	if not _registration_open or not factory.is_valid() or _settings_page.is_valid():
 		return false
 	_settings_page = factory
+	return true
+
+## Optional shortcut. The host owns its placement, activation and Back path.
+func register_title_action(id: String, caption: String, factory: Callable, placement := {}) -> bool:
+	if not _registration_open or _title_actions.has(id) or _title_actions.size() >= _title_slots:
+		return false
+	var entry := TitleActions.normalize(_id, id, caption, factory, placement)
+	if entry.is_empty():
+		return false
+	_title_actions[id] = entry
 	return true
 
 func ui() -> ModUi:

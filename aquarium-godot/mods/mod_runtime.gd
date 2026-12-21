@@ -6,6 +6,8 @@ const Package := preload("res://mods/mod_package.gd")
 const Composition := preload("res://mods/mod_story_composition.gd")
 const Campaigns := preload("res://mods/mod_campaigns.gd")
 const InstallerLocale := preload("res://mods/ui/mod_installer_locale.gd")
+const TitleActions := preload("res://mods/mod_title_actions.gd")
+const Settings := preload("res://config/settings.gd")
 const Api := preload("res://mods/mod_api.gd")
 
 var locales := Campaigns.Locales.new()
@@ -13,6 +15,7 @@ var _root: String
 var _game_root: String
 var _ui_font: Callable
 var _ui_sound: Callable
+var _ui_settings: Settings
 var _state := ConfigFile.new()
 var _entries := {}
 var _issues := {}
@@ -30,11 +33,12 @@ var _attempted := false
 var _can_store := true
 var recovered := false
 
-func _init(root := "user://mods", game_root := "user://game", ui_font := Callable(), ui_sound := Callable()) -> void:
+func _init(root := "user://mods", game_root := "user://game", ui_font := Callable(), ui_sound := Callable(), ui_settings: Settings = null) -> void:
 	_root = root
 	_game_root = game_root
 	_ui_font = ui_font
 	_ui_sound = ui_sound
+	_ui_settings = ui_settings
 	var file := _root.path_join("state.cfg")
 	_can_store = not FileAccess.file_exists(file) or _state.load(file) == OK
 
@@ -273,6 +277,32 @@ func create_settings_page(id: String) -> Control:
 		return null
 	var page := factory.call() as Control
 	return page if is_instance_valid(page) and page.get_parent() == null else null
+
+## Only successfully activated packages contribute entries. Never expose their factories to TITLE.
+func title_actions() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	for id: String in _load_order:
+		for entry: Dictionary in _entries[id].api._title_actions.values():
+			var descriptor := entry.duplicate()
+			descriptor.erase("factory")
+			rows.append(descriptor)
+	return rows
+
+
+func create_title_page(id: String) -> Control:
+	var owner := id.get_slice("/", 0)
+	var local_id := id.get_slice("/", 1)
+	if not _entries.has(owner):
+		return null
+	var entry: Dictionary = _entries[owner].api._title_actions.get(local_id, {})
+	if entry.get("id") != id:
+		return null
+	var factory: Callable = entry.factory
+	if not factory.is_valid():
+		return null
+	var page := factory.call() as Control
+	return page if is_instance_valid(page) and page.get_parent() == null else null
+
 
 func has_settings(id: String) -> bool:
 	return _entries.has(id) and _entries[id].api._settings_page.is_valid()
@@ -545,6 +575,8 @@ func _activate(id: String, manifest: Dictionary) -> bool:
 	var api := Api.new(id, _game_root, services, _root.path_join("data"), font, _ui_sound, locales, manifest.version)
 	for provider: String in manifest.dependencies:
 		api._dependency_operations[provider] = _entries[provider].api._story_operations
+	api._ui._help_settings = _ui_settings
+	api._title_slots = maxi(0, TitleActions.MAX_ACTIONS - title_actions().size())
 	var result: Variant = instance.activate(api)
 	api._registration_open = false
 	if not result is bool or not result:

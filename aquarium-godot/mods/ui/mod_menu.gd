@@ -17,6 +17,7 @@ signal title_button_visibility_requested(visible_on_title: bool)
 signal back_requested
 signal sound_requested(cue: String)
 
+const Help := preload("res://mods/ui/mod_help.gd")
 const ModUi := preload("res://mods/ui/mod_ui.gd")
 const Kit := preload("res://mods/ui/ui_kit.gd")
 const PlateControl := preload("res://mods/ui/ui_plate_control.gd")
@@ -24,6 +25,8 @@ const Assets := preload("res://presentation/game_assets.gd")
 const InstallerArt := preload("res://installation/ui/installer_art.gd")
 const CONFIG_TITLED_AREA := Rect2(28, 19, 194, 66)
 const CONFIG_TILE_OFFSET := Vector2(220, 0)
+# CONFIG title ink begins at (45, 33); the live font has its own leading.
+const TITLE_ORIGIN := Vector2(43, 21)
 const Backdrop := preload("res://installation/ui/wave_backdrop.gd")
 
 var _rows: Array = []
@@ -59,6 +62,8 @@ var _empty_page: Control
 var _active_tab := 0
 var translate_mod_ui := Callable()
 var initial_tab := 0
+var help_settings: Help.Settings
+var _help_chip: Variant
 var _mod_locales := {}
 var _mod_locale_selections := {}
 var _locale_controls := VBoxContainer.new()
@@ -261,7 +266,6 @@ func configure_locales(choices: Dictionary, selected: Dictionary) -> void:
 
 func _settings_heading(column: VBoxContainer, caption: String) -> void:
 	var heading := Kit.section(caption)
-	heading.add_theme_constant_override("separation", 4)
 	var title_row := heading.get_child(0) as Control
 	title_row.custom_minimum_size.x = 0
 	column.add_child(heading)
@@ -301,6 +305,7 @@ func _refresh_locales() -> void:
 		var entries: Array = _mod_locales.get(domain, [])
 		var row := _settings_row(_locale_controls, _localized("interface_language", tr("Menus")) if domain == "ui" else _localized("story_language", tr("Story")))
 		var field := OptionButton.new()
+		Kit.PlateGlow.attach(field)
 		field.custom_minimum_size = Vector2(420, 42)
 		field.clip_text = true
 		field.add_item(_localized("source_language", tr("As written by the author")))
@@ -315,6 +320,8 @@ func _refresh_locales() -> void:
 			field.select(0)
 		field.item_selected.connect(func(index: int): locale_requested.emit(domain, str(field.get_item_metadata(index))))
 		row.add_child(field)
+		_bind_help(field, _localized("help_menu_language", tr("Choose a language for the game’s menus.")) if domain == "ui"
+			else _localized("help_story_language", tr("Choose a language for the story.")))
 	_settings_space(_locale_controls, 24)
 	_settings_heading(_locale_controls, _localized("last_start_heading", tr("Last start")))
 	var affected := _rows.filter(func(row: Dictionary) -> bool: return not str(row.get("issue", "")).is_empty()).size()
@@ -327,6 +334,7 @@ func _refresh_locales() -> void:
 	var report_button := _menu_action(_localized("technical_report", tr("Technical report…")), _open_startup_report)
 	report_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	_locale_controls.add_child(report_button)
+	_bind_help(report_button, _localized("help_report", tr("View mod startup and compatibility details.")))
 
 
 func _request_safe_mode(enabled: bool) -> void:
@@ -352,6 +360,7 @@ func _text(parent: Control, caption: String, size := 26) -> Label:
 
 func _ready() -> void:
 	theme = Kit.make_theme(_font)
+	_help_chip = Help.for_surface(self, _font, help_settings)
 	var installed := Assets.ui_image(Assets.PATHS["config.background"])
 	if installed != null and installed.get_size() == Vector2(1920, 1080):
 		var bg := TextureRect.new()
@@ -386,9 +395,9 @@ func _ready() -> void:
 		(bg.material as ShaderMaterial).set_shader_parameter("band_b", Color("#f6b8d1"))
 	var header := Kit.title(_localized("title", tr("MOD MENU")))
 	add_child(header)
-	header.position = Vector2(22, 6)
+	header.position = TITLE_ORIGIN
 	_tabs = HBoxContainer.new()
-	_tabs.position = Vector2(22 + header.get_combined_minimum_size().x + 22, 26)
+	_tabs.position = Vector2(TITLE_ORIGIN.x + header.get_combined_minimum_size().x + 32, 26)
 	_tabs.add_theme_constant_override("separation", 11)
 	add_child(_tabs)
 	_build_tabs()
@@ -430,6 +439,7 @@ func _ready() -> void:
 	_mods_page.add_child(columns)
 	columns.add_theme_constant_override("separation", 64)
 	var left := VBoxContainer.new()
+	left.add_theme_constant_override("separation", 10)
 	left.custom_minimum_size.x = 700
 	columns.add_child(left)
 	var installed_heading := Kit.section(_localized("installed_heading", tr("Installed")))
@@ -466,6 +476,7 @@ func _ready() -> void:
 	pages.add_child(_empty_page)
 	_empty_page.add_child(_package_tile({}, 200, "NO DATA"))
 	var empty_steps := VBoxContainer.new()
+	empty_steps.add_theme_constant_override("separation", 12)
 	empty_steps.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_empty_page.add_child(empty_steps)
 	empty_steps.add_child(Kit.section(_localized("empty_title", tr("No mods installed yet"))))
@@ -475,7 +486,9 @@ func _ready() -> void:
 		_localized("empty_step_activate", tr("3. Turn the mod ON and restart the game.")),
 	]:
 		_text(empty_steps, step)
-	empty_steps.add_child(_menu_action(_localized("empty_import", tr("IMPORT A MOD")), import_requested.emit, true))
+	var empty_import := _menu_action(_localized("empty_import", tr("IMPORT A MOD")), import_requested.emit, true)
+	empty_steps.add_child(empty_import)
+	_bind_help(empty_import, _localized("help_import", tr("Choose a mod ZIP to install.")))
 	var details_scroll := ScrollContainer.new()
 	details_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details_scroll.follow_focus = true
@@ -519,11 +532,15 @@ func _ready() -> void:
 		if not _title_visible: title_button_visibility_requested.emit(true)))
 	_title_options.append(_settings_option(visibility, _localized("hide_title", tr("Hide")), func():
 		if _title_visible: title_button_visibility_requested.emit(false)))
+	_bind_help(_title_options[0], _localized("help_show_title", tr("Show the MOD button on TITLE.")))
+	_bind_help(_title_options[1], _localized("help_hide_title", tr("Hide the MOD button without turning off mods.")))
 	_settings_space(settings, 10)
 	_settings_heading(settings, _localized("startup_recovery", tr("If the game stops starting")))
 	var next_start := _settings_row(settings, _localized("next_start_caption", tr("Next start")))
 	_safe_options.append(_settings_option(next_start, _localized("disable_safe_mode", tr("With mods")), _request_safe_mode.bind(false)))
 	_safe_options.append(_settings_option(next_start, _localized("enable_safe_mode", tr("Without mods")), _request_safe_mode.bind(true)))
+	_bind_help(_safe_options[0], _localized("help_resume_mods", tr("Load enabled mods the next time the game starts.")))
+	_bind_help(_safe_options[1], _localized("help_safe_mode", tr("Start without mods. Keep installed mods and settings.")))
 	_text(settings, _localized("safe_mode_hint", tr("Starts without mods until you turn them back on. Nothing is deleted.")), 21)
 	_safe_badge = Kit.button(_localized("safe_mode_next_start_badge", tr("SAFE MODE")), _open_tab.bind(2), sound_requested.emit)
 	_safe_badge.custom_minimum_size = Vector2(248, 40)
@@ -542,6 +559,7 @@ func _ready() -> void:
 	_safe_badge.add_theme_stylebox_override("hover", badge_hover)
 	_safe_badge.add_theme_stylebox_override("pressed", badge_hover)
 	add_child(_safe_badge)
+	_bind_help(_safe_badge, _localized("help_safe_badge", tr("Open recovery options for the next start.")))
 	_safe_badge.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	_safe_badge.offset_left = -278
 	_safe_badge.offset_right = -30
@@ -578,7 +596,10 @@ func _ready() -> void:
 	footer.offset_bottom = 0
 	_import = Kit.tab(_localized("import", tr("IMPORT")), import_requested.emit, sound_requested.emit, false, true)
 	footer.add_child(_import)
-	footer.add_child(Kit.tab(_localized("back", tr("BACK")), _back, sound_requested.emit, false, true))
+	_bind_help(_import, _localized("help_import", tr("Choose a mod ZIP to install.")))
+	var back := Kit.tab(_localized("back", tr("BACK")), _back, sound_requested.emit, false, true)
+	footer.add_child(back)
+	_bind_help(back, _localized("help_back", tr("Return to the previous screen.")))
 	_dialog_scrim = ColorRect.new()
 	_dialog_scrim.color = Color(0.1, 0.06, 0.09, 0.28)
 	_dialog_scrim.hide()
@@ -628,6 +649,10 @@ func _build_tabs() -> void:
 	for index in _tab_indices:
 		var button := Kit.tab(captions[index], _open_tab.bind(index), sound_requested.emit)
 		_tabs.add_child(button)
+		match index:
+			0: _bind_help(button, _localized("help_mods_tab", tr("Manage installed mods.")))
+			3: _bind_help(button, _localized("help_story_tab", tr("Play mod stories and manage story changes.")))
+			2: _bind_help(button, _localized("help_options_tab", tr("Change mod languages and startup options.")))
 		_tab_buttons.append(button)
 
 
@@ -696,7 +721,7 @@ func _bounded_action(caption: String, action: Callable) -> Button:
 	button.custom_minimum_size.x = minf(880, ceilf(font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, pts).x) + 44.0)
 	button.clip_text = true
 	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	button.tooltip_text = caption
+	_bind_help(button, caption)
 	return button
 
 func _package_tile(row: Dictionary, edge: float, empty := "MOD") -> PanelContainer:
@@ -779,6 +804,7 @@ func _package_row(row: Dictionary) -> Button:
 	mark.add_theme_font_override("font", Kit.UiType.font("tab"))
 	line.add_child(mark)
 	_list_style(control, row, false)
+	Kit.PlateGlow.include_children(control)
 	return control
 
 
@@ -965,11 +991,13 @@ func _show(row: Dictionary) -> void:
 		sound_requested.emit, enabled, {"width": 147})
 	on.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	power.add_child(on)
+	_bind_help(on, _localized("help_turn_on", tr("Turn on this mod after restarting the game.")))
 	var off := PlateControl.new()
 	off.setup("option", _localized("power_off", tr("OFF")), func():
 		if enabled: activation_requested.emit(id, false), sound_requested.emit, not enabled, {"width": 147})
 	off.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	power.add_child(off)
+	_bind_help(off, _localized("help_turn_off", tr("Turn off this mod after restarting the game.")))
 	var state: String
 	if loaded:
 		state = _localized("running_now", tr("Running now.")) if enabled else _localized("pending_off", tr("Turns off when you restart."))
@@ -1014,14 +1042,29 @@ func _show(row: Dictionary) -> void:
 		var play := _menu_action(_localized("play_campaign", tr("Play %s")).replace("%s", str(campaign.title)), campaign_requested.emit.bind(campaign.entry))
 		play.disabled = not loaded or _safe_mode
 		actions.add_child(play)
-	management.add_child(_menu_action(_localized("technical_info", tr("Technical info")), _open_technical.bind(row), false, true))
-	management.add_child(_menu_action(_localized("remove_package", tr("Remove…")), func():
+	var technical := _menu_action(_localized("technical_info", tr("Technical info")), _open_technical.bind(row), false, true)
+	management.add_child(technical)
+	_bind_help(technical, _localized("help_technical", tr("View this mod’s version, dependencies and diagnostics.")))
+	var remove := _menu_action(_localized("remove_package", tr("Remove…")), func():
 		_confirm(_localized("remove_question", tr("Remove “%s”?")).replace("%s", str(row.get("title", id))),
-			remove_requested.emit.bind(id), _localized("remove_body", tr("Saves that require this package may not load."))), false, true))
+			remove_requested.emit.bind(id), _localized("remove_body", tr("Saves that require this package may not load."))), false, true)
+	management.add_child(remove)
+	_bind_help(remove, _localized("help_remove", tr("Uninstall this package. Saves are kept.")))
+
+func _bind_help(control: Control, description: String) -> void:
+	if is_instance_valid(_help_chip):
+		_help_chip.bind_control(control, description)
+
+
+func dismiss_help() -> void:
+	if is_instance_valid(_help_chip):
+		_help_chip.dismiss()
+
 
 var _pending: Callable
 
 func _confirm(message: String, action: Callable, body := "") -> void:
+	dismiss_help()
 	if _dialog.visible: return
 	_pending = action
 	_dialog_title.text = message

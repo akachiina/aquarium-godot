@@ -9,11 +9,14 @@ signal bonus_requested
 signal entrance_skip_requested
 signal mods_requested
 signal title_mods_restored
+signal title_action_requested(id: String)
 
 const UiLocale := preload("res://presentation/ui_locale.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const TitleNotice := preload("res://title/title_notice.gd")
 const TitleButton := preload("res://title/title_button.gd")
+const DynamicTitleButton := preload("res://title/dynamic_title_button.gd")
+const TitleActions := preload("res://mods/mod_title_actions.gd")
 const ModButton := preload("res://title/mod_title_button.gd")
 const Settings := preload("res://config/settings.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
@@ -65,6 +68,9 @@ var publisher_voice := {}
 var _can_skip_entrance := false
 var _entrance_tween: Tween
 var mods_available := false
+## Descriptors provided at construction by ModRuntime, without executable factories.
+var mod_title_actions: Array[Dictionary] = []
+var _title_action_buttons := {}
 var show_mods_button := true:
 	set(value):
 		show_mods_button = value
@@ -145,6 +151,7 @@ func _ready() -> void:
 			_logo_bounds = Rect2(LOGO_ART_BOUNDS.position * _logo_image.get_size() / Vector2(1920, 1080),
 				LOGO_ART_BOUNDS.size * _logo_image.get_size() / Vector2(1920, 1080))
 		_sync_mod_button()
+		_add_title_actions()
 	_start_entrance(voice, call)
 
 
@@ -164,7 +171,7 @@ func _sync_mod_button() -> void:
 	if mods_available and show_mods_button and _mod_button == null:
 		if _buttons_by_order.size() < 2:
 			return
-		var bonus := _buttons_by_order[-2]
+		var bonus := _buttons.get_node("Bonus") as TitleButton
 		var end := _buttons_by_order[-1]
 		var bounds := bonus.authored_bounds()
 		bounds.position.y = end.authored_bounds().position.y
@@ -192,8 +199,43 @@ func _sync_mod_button() -> void:
 		if _menu_ready and not _overlay_open: _enable_menu()
 
 
+func _add_title_actions() -> void:
+	if mod_title_actions.is_empty():
+		return
+	var bonus := _buttons.get_node("Bonus") as TitleButton
+	var bounds := bonus.authored_bounds()
+	for i in mini(TitleActions.MAX_ACTIONS, mod_title_actions.size()):
+		var row := mod_title_actions[i]
+		var button := DynamicTitleButton.new()
+		button.name = "ModAction%d" % i
+		button.setup_caption(bounds, row.caption, row.subtitle, row.id)
+		_title_action_buttons[row.id] = button
+		_connect_button(button)
+	_layout_menu()
+
+
+func _sort_title_actions() -> void:
+	var stock: Array[TitleButton] = []
+	var anchors: Array[String] = []
+	for button: TitleButton in _buttons_by_order:
+		if not _title_action_buttons.has(button.action):
+			stock.append(button)
+			anchors.append(button.action)
+	var groups := TitleActions.grouped(mod_title_actions, anchors)
+	_buttons_by_order.clear()
+	for button: TitleButton in stock:
+		_buttons_by_order.append(button)
+		for row: Dictionary in groups.get(button.action, []):
+			if _title_action_buttons.has(row.id):
+				_buttons_by_order.append(_title_action_buttons[row.id])
+	for i in _buttons_by_order.size():
+		_buttons.move_child(_buttons_by_order[i], i)
+
+
 func _layout_menu() -> void:
-	if _mod_button == null:
+	if not _title_action_buttons.is_empty():
+		_sort_title_actions()
+	if _mod_button == null and _title_action_buttons.is_empty():
 		for button: TitleButton in _buttons_by_order:
 			button.set_menu_slot(button.authored_bounds().position.y)
 		return
@@ -286,13 +328,15 @@ func _start_entrance(voice: AudioStreamPlayer, call: AudioStreamOggVorbis) -> vo
 			entrance.tween_property(_curtain, "modulate:a", 0.0, 1.0)
 	if entry_mode in ["publisher_skip", "cold"]:
 		var gate := create_tween()
-		gate.tween_interval((lead + SKIP_MENU_READY + int(_mod_button != null)) / 60.0)
+		gate.tween_interval((lead + SKIP_MENU_READY + int(_mod_button != null) + _title_action_buttons.size()) / 60.0)
 		ready_signal = gate.finished
 	for i in _buttons_by_order.size():
 		var button := _buttons_by_order[i]
 		var menu_index := SKIP_MENU_ORDER.find(button.action)
 		if _mod_button != null and button.action in ["MOD", "END"]:
 			menu_index = SKIP_MENU_ORDER.find("END") + int(button.action == "END")
+		if not _title_action_buttons.is_empty():
+			menu_index = i
 		var delay := (lead + menu_index) / 60.0 \
 			if entry_mode in ["publisher_skip", "cold"] else 1.0 + i / 60.0
 		entrance.tween_method(button.set_entry_tick, 0.0, 30.0, 0.5).set_delay(delay)
@@ -447,6 +491,9 @@ func _pressed(button: TitleButton) -> void:
 		return
 	button.flash_selection()
 	_select_sound.play()
+	if _title_action_buttons.has(button.action):
+		title_action_requested.emit(button.action)
+		return
 	if button.action == "END":
 		# Title.bin bank 3 calls Exit(1) directly; the footer's confirmation isn't part of this path.
 		_leaving = true

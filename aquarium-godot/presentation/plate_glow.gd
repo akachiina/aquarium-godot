@@ -1,44 +1,66 @@
-extends "res://presentation/pulse_glow.gd"
-## Pulse the original plate behind the caption. In particular, the warm
-## additive tint must not turn pink letters yellow on the selected white tab.
+extends Node
+## CButton feedback for live controls. Tint Godot's own draw calls, including
+## the caption, instead of placing a second plate under the original text.
 
-var plate: StyleBox
-var _base: Control
+const Feedback := preload("res://presentation/button_feedback.gd")
+const Pulse := preload("res://presentation/button_pulse.gdshader")
+
+var feedback := Feedback.new()
+var _button: BaseButton
+var _material := ShaderMaterial.new()
+var _strength := 0.0
+
+
+static func attach(button: BaseButton) -> Node:
+	var existing := button.get_node_or_null(^"PlateGlow")
+	if existing != null:
+		return existing
+	var glow: Node = load("res://presentation/plate_glow.gd").new()
+	glow.name = "PlateGlow"
+	button.add_child(glow)
+	return glow
 
 
 func _ready() -> void:
-	modulate = Color.WHITE
-	self_modulate = Feedback.additive(0.0)
-	show_behind_parent = true
-	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_base = Control.new()
-	_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_base.show_behind_parent = true
-	add_child(_base)
-	_base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_base.draw.connect(func() -> void:
-		if plate != null:
-			_base.draw_style_box(plate, Rect2(Vector2.ZERO, _base.size)))
-	painter = func(canvas: CanvasItem) -> void:
-		if plate != null:
-			canvas.draw_style_box(plate, Rect2(Vector2.ZERO, size))
+	_button = get_parent() as BaseButton
+	_material.shader = Pulse
+	_button.material = _material
+	_button.mouse_entered.connect(_wake)
+	_button.focus_entered.connect(_wake)
+	_button.button_down.connect(_wake)
+	_wake()
 
 
-func set_plate(box: StyleBoxTexture) -> void:
-	plate = box
-	if _base != null:
-		_base.queue_redraw()
+## Let the stock control draw its own plate and text with matching insets.
+func set_plate(box: StyleBox) -> void:
 	var button := get_parent() as BaseButton
-	var spacing := box.duplicate() as StyleBoxTexture
-	spacing.modulate_color.a = 0.0
 	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
-		button.add_theme_stylebox_override(state, spacing)
+		button.add_theme_stylebox_override(state, box)
 	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 
 
+## Decorative children of composite buttons share their parent's tint.
+static func include_children(parent: CanvasItem) -> void:
+	for node: Node in parent.get_children():
+		if node is CanvasItem:
+			node.use_parent_material = true
+			include_children(node)
+
+
+func _wake() -> void:
+	set_process(true)
+
+
 func _process(delta: float) -> void:
-	var button := get_parent() as BaseButton
-	if button != null:
-		feedback.advance(delta, not button.disabled and (button.has_focus() or button.is_hovered()))
-		self_modulate = Feedback.additive(feedback.strength() * 0.28)
-		queue_redraw()
+	var highlighted := not _button.disabled and (_button.is_hovered() or _button.has_focus() or _button.button_pressed)
+	if _button.disabled:
+		feedback.progress = 0
+	else:
+		feedback.advance(delta, highlighted)
+	var strength := feedback.strength()
+	if strength != _strength:
+		_strength = strength
+		var tint := Feedback.additive(strength)
+		_material.set_shader_parameter("boost", Vector3(tint.r, tint.g, tint.b))
+	if not highlighted and feedback.progress == 0:
+		set_process(false)

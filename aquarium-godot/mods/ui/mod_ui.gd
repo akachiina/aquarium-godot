@@ -4,6 +4,8 @@ extends RefCounted
 const Kit := preload("res://mods/ui/ui_kit.gd")
 const PlateControl := preload("res://mods/ui/ui_plate_control.gd")
 const ListRow := preload("res://mods/ui/mod_list_row.gd")
+const Help := preload("res://mods/ui/mod_help.gd")
+const TitleButton := preload("res://title/dynamic_title_button.gd")
 const Art := preload("res://installation/ui/installer_art.gd")
 const Panels := preload("res://story/story_panels.gd")
 const Source := preload("res://presentation/image_source.gd")
@@ -11,6 +13,7 @@ const Source := preload("res://presentation/image_source.gd")
 var _font: Font
 var _sound: Callable
 var _theme: Theme
+var _help_settings: Help.Settings
 
 func _init(font: Font = null, sound := Callable()) -> void:
 	_font = font
@@ -82,6 +85,46 @@ func make_button(caption: String, action := Callable(), locale := "en") -> BaseB
 	button.language = _language(locale)
 	return button
 
+## A free-standing TITLE-style control. For placement in the real TITLE use
+## register_title_action(); this factory never attaches to the game's screen.
+func make_title_button(caption: String, subtitle := "", action := Callable()) -> BaseButton:
+	var button := TitleButton.new()
+	button.custom_minimum_size = Vector2(280, 110)
+	button.setup_caption(Rect2(Vector2.ZERO, button.custom_minimum_size), caption, subtitle, "")
+	button.set_entry_tick(30)
+	button.disabled = false
+	var sound := _sound
+	var update := func() -> void:
+		button.set_selected(not button.disabled and (button.is_hovered() or button.has_focus()))
+	button.mouse_entered.connect(func() -> void:
+		update.call()
+		if sound.is_valid() and not button.disabled:
+			sound.call("cursor"))
+	button.mouse_exited.connect(update)
+	button.focus_entered.connect(func() -> void:
+		update.call()
+		if sound.is_valid() and not button.disabled and not button.is_hovered():
+			sound.call("cursor"))
+	button.focus_exited.connect(update)
+	button.pressed.connect(func() -> void:
+		button.flash_selection()
+		button._hover_animation.finished.connect(func() -> void:
+			button.set_selected(false)
+			update.call(), CONNECT_ONE_SHOT)
+		if sound.is_valid():
+			sound.call("select")
+		if action.is_valid():
+			action.call())
+	return button
+
+
+func set_title_button_caption(control: BaseButton, caption: String, subtitle := "") -> bool:
+	if not is_instance_valid(control) or not control is TitleButton:
+		return false
+	control.set_caption(caption, subtitle)
+	return true
+
+
 ## CONFIG by default; "save" and "extra" select the other stock tab families.
 func make_tab(caption: String, action := Callable(), selected := false, family := "config") -> Button:
 	if family == "save" or family == "extra":
@@ -121,6 +164,7 @@ func make_list_row(caption: String, action := Callable(), selected := false) -> 
 func make_checkbox(caption: String, checked := false) -> CheckBox:
 	var sound := _sound
 	var control := CheckBox.new()
+	Kit.PlateGlow.attach(control)
 	control.theme = make_theme()
 	control.custom_minimum_size.y = 48
 	control.button_pressed = checked
@@ -138,6 +182,7 @@ func make_checkbox(caption: String, checked := false) -> CheckBox:
 func make_selector() -> OptionButton:
 	var sound := _sound
 	var control := OptionButton.new()
+	Kit.PlateGlow.attach(control)
 	control.theme = make_theme()
 	control.custom_minimum_size.y = 48
 	control.item_selected.connect(func(_index: int):
@@ -181,6 +226,16 @@ func set_caption(control: Control, caption: String, locale := "en") -> bool:
 static func _language(locale: String) -> String:
 	var language := locale.to_lower().replace("-", "_").get_slice("_", 0)
 	return "jp" if language in ["ja", "jp"] else "en"
+
+## Attach CONFIG-style contextual help to a control already parented under
+## the mod's own UI surface. An empty description clears the binding.
+func bind_help(surface: Control, control: Control, description: String) -> bool:
+	if not is_instance_valid(surface) or not is_instance_valid(control) or not surface.is_ancestor_of(control):
+		return false
+	var chip: Variant = Help.for_surface(surface, _font, _help_settings)
+	chip.bind_control(control, description)
+	return true
+
 
 ## A settings-panel status, not the original story-wide system notification.
 ## Parent once, then replace or dismiss messages. Never captures input or focus.

@@ -46,6 +46,7 @@ const Localized := preload("res://presentation/localized_paths.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const Preparation := preload("res://presentation/preparation.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
+const EmbeddedCursor := preload("res://presentation/embedded_cursor.gd")
 const MenuTransition := preload("res://presentation/menu_transition.gd")
 const LoadTransition := preload("res://presentation/load_transition.gd")
 const ModUiBases := preload("res://presentation/ui_bases.gd")
@@ -141,7 +142,7 @@ func _boot() -> void:
 	ModUiType.release()
 	if not _mods_started:
 		_mods_started = true
-		_mods = ModRuntime.new("user://mods", GAME_ROOT, UiFont.menu_font.bind(GAME_ROOT), _play_mod_ui_sound)
+		_mods = ModRuntime.new("user://mods", GAME_ROOT, UiFont.menu_font.bind(GAME_ROOT), _play_mod_ui_sound, _settings)
 		Campaigns.clear()
 		ImageSource.clear_skins()
 		Campaigns.locales = _mods.locales
@@ -322,6 +323,8 @@ func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	if _mods != null:
 		screen.show_mods_button = _mods.title_button_visible()
 		screen.mods_requested.connect(_open_mod_menu)
+		screen.mod_title_actions = _mods.title_actions()
+		screen.title_action_requested.connect(_open_title_action)
 		screen.title_mods_restored.connect(func() -> void:
 			if _mods.set_title_button_visible(true):
 				screen.show_mods_button = true)
@@ -379,6 +382,7 @@ func _transition_mod_menu(swap: Callable) -> void:
 func _show_mod_menu(tab := 0) -> void:
 	var menu := ModMenu.instantiate()
 	menu.initial_tab = tab
+	menu.help_settings = _settings
 	var ui_locale := _mods.locale_preference("ui", "")
 	if not ui_locale.is_empty():
 		menu.translate_mod_ui = func(key: String, fallback: String) -> String:
@@ -472,8 +476,23 @@ func _open_mod_settings(id: String) -> void:
 	if contents == null:
 		_mod_message(_screen, ModUiLocale.text("aquarium.mod_menu.settings_failed", tr("Could not open this mod's settings.")))
 		return
+	_show_mod_page(contents, _show_mod_menu)
+
+
+func _open_title_action(id: String) -> void:
+	if _mods == null or not is_instance_valid(_screen) or _screen.scene_file_path != TitleScreen.resource_path:
+		return
+	_transition_mod_menu(func() -> void:
+		var contents := _mods.create_title_page(id)
+		if contents == null:
+			_screen.show_message(ModUiLocale.text("aquarium.mod_menu.settings_failed", tr("Could not open this mod's settings.")))
+			return
+		_show_mod_page(contents, func(): _transition_mod_menu(_title.bind("mods_return"))))
+
+
+func _show_mod_page(contents: Control, back_action: Callable) -> void:
 	var page := ModSettingsShell.new()
-	page.back_requested.connect(_show_mod_menu)
+	page.back_requested.connect(back_action)
 	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	page.add_theme_constant_override("separation", 12)
 	page.theme = ModKit.make_theme(UiFont.menu_font(GAME_ROOT))
@@ -527,6 +546,8 @@ func _load_campaign_slot(menu: Control, id: String, slot: int) -> void:
 
 
 func _mod_message(menu: Control, text: String) -> void:
+	if menu.has_method("dismiss_help"):
+		menu.dismiss_help()
 	var popup := ModKit.notice(ModUiLocale.text("aquarium.mod_menu.title", tr("MOD MENU")), text,
 		menu.get_theme_default_font())
 	menu.add_child(popup)
@@ -536,6 +557,7 @@ func _mod_message(menu: Control, text: String) -> void:
 
 
 func _pick_mod(menu: Control) -> void:
+	menu.dismiss_help()
 	var picker := FileDialog.new()
 	picker.title = ModUiLocale.text("aquarium.mod_menu.picker_title", tr("Import mod package"))
 	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
@@ -1372,6 +1394,7 @@ func _process(_delta: float) -> void:
 		and get_window().has_focus() and Rect2(Vector2.ZERO, size).has_point(pointer)
 	if cursor.visible:
 		cursor.position = pointer
+	EmbeddedCursor.sync(get_window(), cursor)
 	# At the title and in the menus nothing else drives what was prepared ahead.
 	if _screen != null and _screen.scene_file_path != StoryScreen.resource_path:
 		_saves.cards.pump()

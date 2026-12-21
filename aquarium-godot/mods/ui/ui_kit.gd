@@ -9,6 +9,7 @@ const Section := preload("res://installation/ui/section_heading.gd")
 const UiBases := preload("res://presentation/ui_bases.gd")
 const UiType := preload("res://presentation/ui_type.gd")
 const PlateGlow := preload("res://presentation/plate_glow.gd")
+const DialogButton := preload("res://presentation/dialog_button_style.gd")
 const ConfirmPlate := preload("res://mods/ui/confirmation_plate.gd")
 
 const PINK := Color("#f283aa")
@@ -134,16 +135,24 @@ static func notice(title: String, caption: String, font: Font = null) -> AcceptD
 	dialog.transparent_bg = true
 	dialog.exclusive = true
 	dialog.theme = make_theme(font)
-	dialog.min_size = Vector2i(760, 218)
-	dialog.max_size = Vector2i(760, 0)
-	var frame := plate(Color.WHITE, 16, LABEL_PINK, 4)
-	frame.content_margin_left = 36
-	frame.content_margin_right = 36
-	frame.content_margin_top = 34
-	frame.content_margin_bottom = 26
+	dialog.min_size = Vector2i(840, 300)
+	dialog.max_size = Vector2i(840, 0)
+	var margins := Rect2(54, 35, 54, 32)
+	var installed := UiBases.stylebox("dialog.frame", margins)
+	var frame: StyleBox = installed
+	if installed != null:
+		installed.region_rect = Rect2(60, 32, 720, 316)
+	else:
+		frame = plate(Color.WHITE, 16, LABEL_PINK, 4)
+		frame.content_margin_left = margins.position.x
+		frame.content_margin_right = margins.size.x
+		frame.content_margin_top = margins.position.y
+		frame.content_margin_bottom = margins.size.y
 	dialog.add_theme_stylebox_override("panel", frame)
-	dialog.add_theme_constant_override("buttons_min_width", 152)
-	dialog.add_theme_constant_override("buttons_min_height", 48)
+	dialog.add_theme_constant_override("buttons_min_width", DialogButton.SIZE.x)
+	dialog.add_theme_constant_override("buttons_min_height", DialogButton.SIZE.y)
+	dialog.add_theme_constant_override("buttons_separation", 18)
+	DialogButton.apply(dialog.get_ok_button())
 	var label := dialog.get_label()
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -284,6 +293,7 @@ static func button(caption: String, action: Callable, sound: Callable) -> Button
 	var control := Button.new()
 	control.text = caption
 	control.custom_minimum_size.y = 60
+	PlateGlow.attach(control)
 	control.pressed.connect(func():
 		if sound.is_valid(): sound.call("select")
 		if action.is_valid(): action.call())
@@ -298,7 +308,7 @@ static func title(caption: String) -> ConfigText:
 	var label := ConfigText.new()
 	label.style = "title"
 	if faithful():
-		var look := {"font": UiType.font("display"), "size": UiType.size("display")}
+		var look := {"font": UiType.font("display"), "size": 44} # 30 px cap ink, measured against CONFIG
 		label.look_override = {"en": look, "jp": look}
 	label.text = caption
 	return label
@@ -308,6 +318,7 @@ static func section(caption: String) -> Section:
 	if faithful():
 		var look := {"font": UiType.font("heading"), "size": UiType.size("heading")}
 		heading.set_title_looks({"en": look, "jp": look})
+		heading.add_theme_constant_override("separation", 8)
 	heading.set_texts(caption, caption, "en")
 	return heading
 
@@ -351,9 +362,6 @@ static func tab(caption: String, action: Callable, sound: Callable, selected := 
 		for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
 			control.add_theme_color_override(state, LABEL_PINK)
 		control.add_theme_color_override("font_disabled_color", Color("#F9C3D4"))
-		var glow := PlateGlow.new()
-		glow.name = "PlateGlow"
-		control.add_child(glow)
 		set_tab_selected(control, selected)
 		return control
 	control.custom_minimum_size = Vector2(153 if footer else 163, 46 if footer else 72)
