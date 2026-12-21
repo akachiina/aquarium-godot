@@ -14,7 +14,7 @@ var last_ms := 0
 var error := ""
 
 var _file: FileAccess
-var _stride := 0
+var _frame_capacity := 0
 var _horizontal_bgra := false
 ## One entry per frame: offset and size of the key payload that holds its picture.
 var _key_offset := PackedInt64Array()
@@ -22,7 +22,6 @@ var _key_size := PackedInt64Array()
 var _timestamps := PackedInt64Array()
 var _cached_key := -1
 var _cached: Image
-var _scratch := PackedByteArray()
 
 
 ## Reads only the first bytes. Returns {} when the file is not an NMV.
@@ -62,7 +61,7 @@ func open(path: String, use_prepared := true) -> bool:
 	last_ms = info.last_ms
 	if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
 		return _fail("unreasonable size %dx%d" % [width, height])
-	_stride = (width * 4 + 15) / 16 * 16
+	_frame_capacity = ((width * 4 + 15) & ~15) * height
 	_file = FileAccess.open(path, FileAccess.READ)
 	var length := _file.get_length()
 	_file.seek(25)
@@ -135,15 +134,14 @@ func frame_image(n: int) -> Image:
 	var packed := _file.get_buffer(_key_size[n])
 	if packed.size() != _key_size[n]:
 		return null
-	var raw := packed.decompress(_stride * height, FileAccess.COMPRESSION_ZSTD)
-	if raw.size() != _stride * height:
+	# The codec rounds the frame allocation up to a 16-byte pitch, but its
+	# pixels are written contiguously. Padding is at the end, never between
+	# rows (e.g. 927 × 514 is 3708 bytes of pixels per row, not 3712).
+	var raw := packed.decompress(_frame_capacity, FileAccess.COMPRESSION_ZSTD)
+	var pixel_bytes := width * height * 4
+	if raw.size() != pixel_bytes and raw.size() != _frame_capacity:
 		return null
-	if _stride != width * 4:
-		_scratch.resize(width * 4 * height)
-		for y in height:
-			for x in range(width * 4):
-				_scratch[y * width * 4 + x] = raw[y * _stride + x]
-		raw = _scratch.duplicate()
+	raw.resize(pixel_bytes)
 	if _horizontal_bgra:
 		raw = _unfilter_bgra(raw, width, height)
 	var image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, raw)
@@ -169,7 +167,6 @@ func close() -> void:
 	_key_offset.clear()
 	_key_size.clear()
 	_timestamps.clear()
-	_scratch.clear()
 
 
 ## Bytes this reader keeps alive: one decoded picture.
@@ -235,10 +232,6 @@ static func prepare_delta_movies(directory: String, cancelled: Callable) -> void
 				complete = false
 				break
 			var raw := picture.get_data()
-			# Ready NMVs use the same 16-byte row alignment as the source.
-			if reader._stride != reader.width * 4:
-				complete = false
-				break
 			var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
 			if frame > 0:
 				complete = output.store_buffer("GraK".to_ascii_buffer()) and output.store_32(reader.timestamp(frame))

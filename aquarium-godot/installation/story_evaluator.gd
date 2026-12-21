@@ -346,7 +346,7 @@ static func _symbol(value: Variant) -> String:
 		if value.has("camera"):
 			return "camera " + str(value.camera)
 		if value.has("stand"):
-			return "stand %d %s" % [value.stand, value.axis]
+			return "stand %d %s %s" % [value.stand, value.axis, "target" if value.get("target", false) else ("delta" if value.get("minus_target", false) else "live")]
 	return ""
 
 
@@ -359,6 +359,24 @@ static func _compute(command: int, left: Variant, right: Variant) -> Variant:
 		var moved: Dictionary = left.duplicate()
 		moved.offset = left.offset + (right if command == 9 else -right)
 		return moved
+	# The motion query can read a live position before it lands. The original
+	# emotion macros cancel the matching destination and offset queries.
+	if command == 10 and from_symbol and to_symbol and left.has("stand") \
+			and not left.get("target", false) and right.get("target", false) \
+			and left.stand == right.stand and left.axis == right.axis and not left.has("minus_target"):
+		var shifted: Dictionary = left.duplicate()
+		shifted.offset -= right.offset
+		shifted.minus_target = true
+		return shifted
+	if command == 9 and from_symbol and to_symbol:
+		for pair: Array in [[left, right], [right, left]]:
+			if pair[0].get("minus_target", false) and pair[1].get("target", false) \
+					and pair[0].stand == pair[1].stand and pair[0].axis == pair[1].axis:
+				var landed: Dictionary = pair[0].duplicate()
+				landed.erase("minus_target")
+				landed.offset += pair[1].offset
+				return landed
+
 	# A sprite's live position minus a camera-relative number (the sprite's own target, as the script
 	# sees it), then plus one again: the camera drops out. `minus` remembers the axis in between.
 	if command == 10 and from_symbol and to_symbol and left.has("stand") and not left.has("minus") \

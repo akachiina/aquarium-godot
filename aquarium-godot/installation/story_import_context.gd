@@ -49,6 +49,7 @@ var _stands := {} # [plane, place] -> {row, x, y, moving}
 var _stands_known := true
 var _objects := {} # [plane, id] -> true
 var _effects := {}
+var _camera_in_flight := false
 var _camera := [null, null] # where the camera was last sent, when that was a number
 
 
@@ -94,9 +95,12 @@ func apply(native: int, args: Array) -> void:
 	if native == Commands.MESSAGE:
 		_speak(args)
 	elif native == PAN and args.size() == 4:
+		var async_pan: bool = args[0] is int and args[0] & 0xFFFF != 0 and args[3] == 0
 		for axis in 2:
-			_pan(axis, args[1 + axis])
+			_pan(axis, args[1 + axis], async_pan)
+		_camera_in_flight = async_pan
 	elif native == NEW_PICTURE:
+		_camera_in_flight = false
 		for axis in 2:
 			_pan(axis, 0)
 	elif native == SELECT:
@@ -141,6 +145,7 @@ func fork() -> RefCounted:
 	copy._objects = _objects.duplicate()
 	copy._effects = _effects.duplicate()
 	copy._camera = _camera.duplicate()
+	copy._camera_in_flight = _camera_in_flight
 	copy.catalog = catalog
 	copy.watch = watch
 	return copy
@@ -160,12 +165,12 @@ func signature() -> String:
 	var effects := _effects.keys()
 	effects.sort()
 	return "%d %s %s %s %s %s %s %s" % [_selected, pairs, _values_known, stands, _stands_known, objects, effects,
-		_camera]
+		[_camera, _camera_in_flight]]
 
 
 ## A value kept as "camera + offset" was a plain number to the engine, taken from the camera of that
 ## moment. Once the camera is sent elsewhere, the offset has to change by as much the other way.
-func _pan(axis: int, target: Variant) -> void:
+func _pan(axis: int, target: Variant, asynchronous := false) -> void:
 	var name: String = ["x", "y"][axis]
 	var moved: Variant = null
 	if target is Dictionary and target.get("camera") == name:
@@ -175,6 +180,13 @@ func _pan(axis: int, target: Variant) -> void:
 		if target is int and _camera[axis] != null:
 			moved = target - _camera[axis]
 		_camera[axis] = target if target is int else null
+	# A native stand target is already a number when a camera motion is launched.
+	# A later query can run before the pan lands, so it cannot re-read the pan destination.
+	if asynchronous and moved != 0:
+		for key: Array in _stands:
+			var stand: Dictionary = _stands[key]
+			if stand[name] is Dictionary:
+				stand[name + "_captured"] = true
 	if moved == null or moved == 0:
 		return # from an unknown place to a number there is nothing to go by
 	var holders: Array = [[_values, _values.keys()]]
@@ -232,7 +244,13 @@ func _apply_stand(native: int, args: Array) -> void:
 			for axis in 2:
 				var value: Variant = args[2 + axis]
 				if not (value is int and value == KEEP):
-					found[["x", "y"][axis]] = value
+					var coordinate: String = ["x", "y"][axis]
+					found[coordinate] = value
+					if value is Dictionary and (value.get("target", false)
+							or (_camera_in_flight and value.has("camera"))):
+						found[coordinate + "_captured"] = true
+					else:
+						found.erase(coordinate + "_captured")
 			var waits: bool = args[5] is int and args[5] != 0
 			found.moving = false if waits else found.moving or not args[1] is int or args[1] & 0xFFFF != 0
 		STAND_WAIT:
@@ -258,7 +276,7 @@ func _stand(native: int, place: int) -> Variant:
 	if found == null:
 		return 0
 	if native == 0x159 or native == 0x15A:
-		return found["x" if native == 0x159 else "y"]
+		return _stand_offset(found, place, "x" if native == 0x159 else "y")
 	# 0x153/0x154 are the place plus the offset; 0x155/0x156 the place plus where the sprite is now.
 	var axis := 0 if native == 0x153 or native == 0x155 else 1
 	var live := native >= 0x155
@@ -269,14 +287,25 @@ func _stand(native: int, place: int) -> Variant:
 		# Where the sprite is now depends on how far its motion has got when the script gets here, which
 		# only the stage's clock knows: hand the stage a symbol. At rest it is the sprite's offset.
 		# A sprite placed relative to the camera is already in world coordinates on the stage.
-		var base: Variant = found["x" if axis == 0 else "y"]
-		return {"stand": place, "axis": "x" if axis == 0 else "y", "offset": spot * 2} \
-			if base is int or (base is Dictionary and base.has("camera")) else null
-	var value: Variant = found["x" if axis == 0 else "y"]
+		var name := "x" if axis == 0 else "y"
+		var base: Variant = _stand_offset(found, place, name)
+		return {"stand": place, "axis": name, "offset": spot * 2} \
+			if base is int or (base is Dictionary and (base.has("camera") or base.get("target", false))) else null
+	var value: Variant = _stand_offset(found, place, "x" if axis == 0 else "y")
 	var added: int = spot * 2 if live else spot
 	if value is Dictionary:
-		return {"camera": value.camera, "offset": value.offset + added} if value.has("camera") else null
+		if value.has("camera") or value.get("target", false):
+			var result: Dictionary = value.duplicate()
+			result.offset += added
+			return result
+		return null
 	return value + added if value is int else null
+
+
+func _stand_offset(found: Dictionary, place: int, axis: String) -> Variant:
+	if found.get(axis + "_captured", false):
+		return {"stand": place, "axis": axis, "target": true, "offset": 0}
+	return found[axis]
 
 
 func _place(place: int, axis: int) -> Variant:

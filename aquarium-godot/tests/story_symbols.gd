@@ -87,6 +87,8 @@ func _initialize() -> void:
 	_check(Evaluator._compute(9, step, {"camera": "y", "offset": 1}) is Dictionary \
 			and Evaluator._compute(9, step, {"camera": "y", "offset": 1}).has("unknown"), "another axis does not cancel")
 
+	_check_pan_with_stand_move(Commands, Evaluator)
+
 	# Flash: a white cover that rises over its duration, falls back, and a skip lands on the end.
 	cue = Commands.cue(0xE9, [20, 100, 0])
 	_check(cue == {"c": "filter_flash", "to": 100, "frames": 12, "wait": false}, "0xE9 is a filter flash: %s" % [cue])
@@ -293,3 +295,43 @@ func _check_screen_shake(commands: GDScript) -> void:
 	split.play([cue])
 	split.complete()
 	_check(not split.picture().offsets.has(Stage.SCREEN_TARGET), "Skipping clears screen shake")
+
+
+func _check_pan_with_stand_move(commands: GDScript, evaluator: GDScript) -> void:
+	var context: RefCounted = load("res://installation/story_import_context.gd").new()
+	var places := []
+	places.resize(108)
+	places[107] = {"at": Vector2i(960, 1080)}
+	context.catalog = {"places": places}
+	context.apply(0x98, [0, 0, 100, 100, 100])
+	context.apply(0x11E, [107, 1, 0, 0, 0])
+	var stored_x := {"camera": "x", "offset": 400}
+	context.apply(0x125, [107, 0, stored_x, 50, 0, 0])
+	# The next instruction is issued while the nonblocking camera pan starts.
+	context.apply(0x100, [50, {"camera": "x", "offset": -250}, {"camera": "y", "offset": 60}, 0])
+	var destination: Variant = evaluator._compute(9, context.query(0x159, [107]), 120)
+	context.apply(0x125, [107, 50, destination, 99999, 0, 0])
+	var relative: Variant = evaluator._compute(10, context.query(0x155, [107]), context.query(0x153, [107]))
+	var during: Variant = evaluator._compute(9, relative, context.query(0x159, [107]))
+	_check(during == {"stand": 107, "axis": "x", "offset": 960},
+		"Live position minus the captured destination and plus its offset still uses the live stand")
+	context.apply(0x13F, [-1, 0])
+	var settled: Variant = evaluator._compute(9, context.query(0x153, [107]), 100)
+	var panning := Stage.new()
+	panning.play([commands.cue(0x98, [0, 0, 100, 100, 100]), _stand(),
+		commands.cue(0x125, [107, 0, stored_x, 50, 0, 0])])
+	panning.play([commands.cue(0x100, [50, {"camera": "x", "offset": -250}, 60, 0]),
+		commands.cue(0x125, [107, 50, destination, 99999, 0, 0]),
+		commands.cue(0x175, [500, "e.spm", 0, during, 0, 1]),
+		commands.cue(0x13F, [-1, 0]), commands.cue(0x175, [501, "e.spm", 0, settled, 0, 1])])
+	_check(is_equal_approx(panning.picture().layers[500].x, 1360.0), "The first mark uses the sprite's position at issue time")
+	panning.advance(60.0)
+	var shown := panning.picture()
+	_check(shown.stands[107].x == 520.0 and shown.stands[107].y == 50.0
+		and shown.background.x == -250.0 and shown.background.y == 60.0,
+		"The stand advances by 120, not 120 plus the camera displacement")
+	_check(shown.layers[501].x == 1580.0, "The next mark anchors to the real destination, not the camera's destination")
+	var restored := Stage.new()
+	restored.restore(panning.state())
+	_check(restored.picture().stands[107].x == 520.0 and restored.picture().layers[501].x == 1580.0,
+		"Restored positions are numeric and do not capture the camera again")

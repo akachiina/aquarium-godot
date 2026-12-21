@@ -16,10 +16,11 @@ func _initialize() -> void:
 	_check_view()
 	_check_expressions()
 	_check_icons()
+	_check_pan_notes()
 	_check_icon_frames()
 	_check_needs()
 	_check_whole_story()
-	check(_completed == 11, "A check stopped before its end (%d of 11 finished)" % _completed)
+	check(_completed == 12, "A check stopped before its end (%d of 12 finished)" % _completed)
 	if _failures == 0:
 		print("Story stand checks passed")
 	quit(1 if _failures else 0)
@@ -89,8 +90,8 @@ func _check_table_answers() -> void:
 	var panned: RefCounted = context.fork()
 	panned.apply(0x66, [43, {"camera": "x", "offset": 10}])
 	panned.apply(0x100, [30, {"camera": "x", "offset": -150}, {"camera": "y", "offset": 0}, 0])
-	check(panned.query(0x159, [107]) == {"camera": "x", "offset": 160}
-		and panned.query(0x67, [43]) == {"camera": "x", "offset": 160}, "A pan rebases what the camera was kept in")
+	check(panned.query(0x159, [107]) == {"stand": 107, "axis": "x", "offset": 0, "target": true}
+		and panned.query(0x67, [43]) == {"camera": "x", "offset": 160}, "An in-flight pan reads the stored stand target but rebases ordinary camera values")
 	panned.apply(0x100, [0, 0, 0, 0])
 	panned.apply(0x125, [107, 0, {"camera": "x", "offset": 10}, 0, 0, 0])
 	panned.apply(0x100, [0, 200, 0, 0])
@@ -629,7 +630,18 @@ func _check_icons() -> void:
 	for item: Dictionary in built.manifest.nodes:
 		if item.get("id") == "aqu_01_02:0113":
 			var mark: Array = (item.cues + item.after).filter(func(cue: Dictionary) -> bool: return cue.c == "icon")
-			check(mark.size() == 1 and mark[0].x == {"camera": "x", "offset": 1180}, "A mark follows its sprite: %s" % [mark])
+			var stage: RefCounted = load("res://story/story_stage.gd").new()
+			for prior: Dictionary in built.manifest.nodes:
+				stage.play(prior.get("cues", []))
+				stage.advance(240.0)
+				stage.play(prior.get("after", []))
+				stage.advance(240.0)
+				if prior.get("id") == item.id:
+					break
+			var picture: Dictionary = stage.picture()
+			check(mark.size() == 1 and picture.layers.has(mark[0].id) \
+				and is_equal_approx(picture.layers[mark[0].id].x - picture.background.x, 1180.0),
+				"A mark follows its sprite after a pan: %s" % [mark])
 	var node := {}
 	for item: Dictionary in built.manifest.nodes:
 		if item.get("id", "") == "aqu_01_02:0141":
@@ -728,4 +740,32 @@ func _check_icon_frames() -> void:
 	stage.play([{"c": "remove", "id": 500}])
 	stage.advance(1.0)
 	check(not stage.pulsing(), "A removed mark stops counting")
+	_completed += 1
+
+
+func _check_pan_notes() -> void:
+	for language: String in ["jp", "en"]:
+		var built: Dictionary = load("res://installation/story_importer.gd").build_scene(ROOT, language, "aqu_01_10")
+		check(built.ok, "Dinner scene imports in " + language)
+		if not built.ok:
+			continue
+		var stage: RefCounted = load("res://story/story_stage.gd").new()
+		var found := false
+		for node: Dictionary in built.manifest.nodes:
+			stage.play(node.get("cues", []))
+			stage.finish_blocking()
+			stage.play(node.get("after", []))
+			if node.get("voice") == "00323":
+				found = true
+				stage.advance(24.0)
+				break
+			stage.finish_blocking()
+			stage.advance(180.0)
+		check(found, "The dinner line runs in " + language)
+		var picture: Dictionary = stage.picture()
+		check(picture.background != null and picture.stands.get(81, {}).get("x") == 2460.0 and picture.background.x == -250.0,
+			"The +120 stand move and -250 camera pan have independent destinations")
+		check(is_equal_approx(picture.layers.get(500, {}).get("x", 0.0), 1390.0)
+			and is_equal_approx(picture.layers.get(501, {}).get("x", 0.0), 824.0),
+			"Both authored notes remain anchored around the corrected stand")
 	_completed += 1

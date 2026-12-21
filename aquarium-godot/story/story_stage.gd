@@ -208,8 +208,13 @@ func _in_world(value: Variant, axis: String, id := -1) -> float:
 		var key := [id, axis, value]
 		if id >= 0 and _captured.has(key):
 			return _captured[key]
-		var shown: Dictionary = _stands.picture().get(int(value.stand), {})
-		var at: float = float(shown.get(axis, 0.0)) + value.offset
+		var target := _stands.target_offset(int(value.stand), axis)
+		var at := target + float(value.offset)
+		if not value.get("target", false):
+			var shown: Dictionary = _stands.picture().get(int(value.stand), {})
+			at = float(shown.get(axis, 0.0)) + value.offset
+		if value.get("minus_target", false):
+			at -= target
 		if value.has("minus"):
 			at -= background[value.minus] if background != null else 0.0
 		if id >= 0:
@@ -782,7 +787,14 @@ func _run(cue: Dictionary, audible: bool) -> void:
 		"wait_motion":
 			_waiting = _layers_moving() or _stands.moving(-1)
 		"stand", "stand_erase", "stand_move", "stand_scale", "stand_sway", "stand_shake":
-			_stands.run(cue, _composing(), Vector2(background.x, background.y) if background != null else Vector2.ZERO)
+			var placed := cue
+			if cue.c == "stand_move":
+				for axis in ["x", "y"]:
+					if cue[axis] is Dictionary and cue[axis].has("stand"):
+						if is_same(placed, cue):
+							placed = cue.duplicate()
+						placed[axis] = _in_world(cue[axis], axis)
+			_stands.run(placed, _composing(), Vector2(background.x, background.y) if background != null else Vector2.ZERO)
 			if blocks and _stands.moving(cue.place):
 				_awaited = cue.place
 			blocks = false

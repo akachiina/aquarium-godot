@@ -14,6 +14,7 @@ func _check(ok: bool, what: String) -> void:
 
 
 func _initialize() -> void:
+	_check_row_layout()
 	var dir := ProjectSettings.globalize_path("user://game/movie")
 	var golden: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tests/data/nmv_hashes.txt"))
 	var files := 0
@@ -69,6 +70,46 @@ func _initialize() -> void:
 
 	print("nmv_reader: ", "OK" if _failed == 0 else "%d FAILED" % _failed)
 	quit(1 if _failed > 0 else 0)
+
+
+## Non-aligned widths still have tightly packed rows, with optional allocation
+## padding after the image. Make each pixel distinct so a shifted row cannot pass.
+func _check_row_layout() -> void:
+	var path := "user://nmv_layout.nmv"
+	for width in [5, 7, 8]:
+		const HEIGHT := 3
+		var pixels := PackedByteArray()
+		for i in width * HEIGHT * 4:
+			pixels.append((i * 17 + 3) & 255)
+		for payload_size: int in [pixels.size(), ((width * 4 + 15) & ~15) * HEIGHT, pixels.size() - 4]:
+			var frame := pixels.duplicate()
+			frame.resize(payload_size)
+			for i in range(pixels.size(), frame.size()):
+				frame[i] = 0xa5 # Padding cannot masquerade as transparent picture.
+			var header := PackedByteArray()
+			header.resize(38)
+			for tag: Array in [[0, "NMH-"], [9, "InfB"], [25, "GraF"]]:
+				for i in 4:
+					header[int(tag[0]) + i] = str(tag[1]).unicode_at(i)
+			header[7] = 2
+			header.encode_u32(29, width)
+			header.encode_u32(33, HEIGHT)
+			header[37] = 4
+			var packed := frame.compress(FileAccess.COMPRESSION_ZSTD)
+			var file := FileAccess.open(path, FileAccess.WRITE)
+			file.store_buffer(header)
+			file.store_32(packed.size())
+			file.store_buffer(packed)
+			file.close()
+			var reader := NmvReader.new()
+			_check(reader.open(path, false), "synthetic layout opens")
+			var image := reader.frame_image(0)
+			if payload_size < pixels.size():
+				_check(image == null, "truncated pixel payload rejected")
+			else:
+				_check(image != null and image.get_data() == pixels,
+					"%d-pixel rows remain contiguous with %d bytes of padding" % [width, payload_size - pixels.size()])
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
 func _bad(label: String, bytes: PackedByteArray) -> void:

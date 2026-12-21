@@ -47,6 +47,11 @@ func picture() -> Dictionary:
 	return shown
 
 
+## SetStandPosition writes its target immediately, independently of its tween and the camera.
+func target_offset(place: int, axis: String) -> float:
+	return _stands[place][axis] if _stands.has(place) else 0.0
+
+
 ## Runs one of the "stand" cues. `composed`: the screen is hidden or about to be crossfaded, so a
 ## sprite is shown or erased at once. `camera`: where the background stands, for offsets built on it.
 func run(cue: Dictionary, composed: bool, camera: Vector2) -> void:
