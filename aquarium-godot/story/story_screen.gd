@@ -53,6 +53,10 @@ const Choice := preload("res://story/story_choice.gd")
 const Localized := preload("res://presentation/localized_paths.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const SCREEN := Vector2(1920, 1080)
+const HOLD_RING_DIAMETER_DP := 72.0
+const HOLD_RING_FALLBACK_RADIUS := 96.0
+const HOLD_RING_MAX_RADIUS := 170.0
+const HOLD_RING_ONSET_MS := 120
 const WORK_USEC := 4000 # a frame's share of preparing what comes, while the story plays
 const HELD_WORK_USEC := 12000
 
@@ -125,6 +129,7 @@ var mod_touch_policy := Callable()
 var _touch_policy := preload("res://story/touch_policy.gd").new()
 var _hold_ms := 450
 var _hold_indicator: Node2D
+var _hold_ring_radius := HOLD_RING_FALLBACK_RADIUS
 ## HideMenu / ShowMenu (the engine variable メニュー表示): while hidden the system bar is gone and only the keys and
 ## clicks that go on with the story answer.
 var _menu_hidden := false
@@ -470,7 +475,8 @@ func _begin() -> void:
 func _when_ready(pictures: Array, then: Callable, line := {}) -> void:
 	waiting = false
 	_after_wait = Callable()
-	_lookahead.prepare_turn(pictures, line.get("text", ""), ink_of(line.get("character", -1)))
+	_lookahead.prepare_turn(pictures, line.get("text", ""), ink_of(line.get("character", -1)),
+		str(line.get("portrait", "")))
 	if _lookahead.turn_ready():
 		then.call()
 		_lookahead.finish_turn()
@@ -626,6 +632,14 @@ func _line_advances_itself() -> bool:
 ## Whether what was last asked for is on the screen.
 func settled() -> bool:
 	return not waiting and not _unshown
+
+
+## Optional background work may use a fully settled reading pause.
+## Ordinary story processing already covers effects, holds, auto/skip,
+## glyphs, voice preparation and the next line's lookahead.
+func save_preview_idle() -> bool:
+	return is_node_ready() and is_visible_in_tree() and settled() and not covered() \
+		and not is_processing() and not replay and not $Audio.voice_playing() and not $Audio/Effect.playing
 
 
 ## True while the picture is still changing before the line may appear.
@@ -929,16 +943,32 @@ func _input(event: InputEvent) -> void:
 		if hold_to_reveal or dialogue_only or panels.adapted_touch() or not _touch_policy.contacts.is_empty():
 			logical = make_input_local(event).position * SCREEN / size
 			now = Time.get_ticks_msec()
-			captured = _touch_policy.feed(event, logical, now)
+			captured = _touch_policy.feed(event, logical, now, HOLD_RING_ONSET_MS)
 			if captured and _touch_policy.pending() and (not hold_to_reveal or \
 					$Panels.closed_touch_rail(logical) != _touch_policy.rail):
 				_touch_policy.finger = -1
 			if captured and not _touch_policy.pending() and is_instance_valid(_hold_indicator):
 				_hold_indicator.hide()
+	# An open panel owns its full touch sequence before native gestures or
+	# dialogue can interpret it. Even overlapping launch bands dismiss first.
+	if not captured and touch_event and not covered() and not _interface_hidden and not _menu_hidden \
+			and panels.touch_panel_owns_input() and not (_choice.visible and _choice.owns_contact()) \
+			and panels.handle_event(event, hold_to_reveal):
+		_touch.feed(event, Time.get_ticks_msec() / 1000.0, panels.shorter_flicks())
+		_touch.claim()
+		viewport.set_input_as_handled()
+		return
 	var slot := -1 if covered() else _touch.feed(event, Time.get_ticks_msec() / 1000.0, panels.shorter_flicks())
 	if slot >= 0 and not _interface_hidden and not bool(_settings.value("disable_touch_gestures", false)):
 		run_command(touch_command(slot))
 	if captured:
+		# Release the short edge tap to the regular dialogue policy only.
+		# It still cannot trigger a choice, another gesture, or a panel.
+		if hold_to_reveal and _touch_policy.released_tap and slot < 0 and not _choice.visible \
+				and not covered() and not _interface_hidden and not _menu_hidden \
+				and not panels.touch_panel_owns_input() \
+				and (not dialogue_only or (_touch_dialogue_allows(_touch_policy.start) and _touch_dialogue_allows(logical))):
+			_advance_from_input(event)
 		viewport.set_input_as_handled()
 		return
 	if _interface_hidden:
@@ -1054,12 +1084,34 @@ func _touch_dialogue_allows(point: Vector2) -> bool:
 	return not _stage.window or _message.alpha <= 0.0 or Message.BACKDROP_RECT.has_point(point)
 
 
+## Android reports density in dpi; the viewport transform projects our logical
+## geometry to surface pixels, including the 16:9 frame's actual scale.
+static func _hold_radius_for_density(dpi: float, pixel_scale: float) -> float:
+	if dpi <= 0.0 or pixel_scale <= 0.0:
+		return HOLD_RING_FALLBACK_RADIUS
+	return clampf(HOLD_RING_DIAMETER_DP * (dpi / 160.0) / (2.0 * pixel_scale),
+		HOLD_RING_FALLBACK_RADIUS, HOLD_RING_MAX_RADIUS)
+
+
+func _measure_hold_ring() -> float:
+	if not OS.has_feature("android"):
+		return HOLD_RING_FALLBACK_RADIUS
+	var to_screen := get_viewport().get_final_transform() * get_global_transform_with_canvas()
+	var scale_to_local := size / SCREEN
+	var pixel_scale := minf(to_screen.x.length() * scale_to_local.x, to_screen.y.length() * scale_to_local.y)
+	return _hold_radius_for_density(float(DisplayServer.screen_get_dpi()), pixel_scale)
+
+
 func _draw_hold_indicator() -> void:
-	var radius := 23.0
-	_hold_indicator.draw_circle(Vector2.ZERO, radius, Color(0.26, 0.16, 0.23, 0.62), true, -1.0, true)
-	_hold_indicator.draw_arc(Vector2.ZERO, radius, 0.0, TAU, 48, Color.WHITE, 3.0, true)
-	var end := -PI / 2.0 + TAU * _touch_policy.progress(Time.get_ticks_msec(), _hold_ms)
-	_hold_indicator.draw_arc(Vector2.ZERO, radius, -PI / 2.0, end, 48, Color("#f584ab"), 5.0, true)
+	var radius := _hold_ring_radius
+	var width := maxf(10.0, radius * 0.15)
+	var track := radius - width * 0.72
+	_hold_indicator.draw_circle(Vector2.ZERO, radius, Color("#342332"), true, -1.0, true)
+	_hold_indicator.draw_arc(Vector2.ZERO, track, 0.0, TAU, 64, Color("#fff2f7"), width * 0.39, true)
+	var progress := _touch_policy.progress(Time.get_ticks_msec(), _hold_ms)
+	if progress > 0.0:
+		var end := -PI / 2.0 + TAU * progress
+		_hold_indicator.draw_arc(Vector2.ZERO, track, -PI / 2.0, end, 64, Color("#ff9fbf"), width, true)
 
 
 func _tick_touch_hold(now := -1) -> void:
@@ -1081,13 +1133,20 @@ func _tick_touch_hold(now := -1) -> void:
 		if is_instance_valid(_hold_indicator):
 			_hold_indicator.hide()
 		return
+	# Fast taps should not flash the hold affordance. This only delays
+	# drawing, never the gesture threshold or the reserved contact.
+	if now - _touch_policy.since < HOLD_RING_ONSET_MS:
+		return
 	if not is_instance_valid(_hold_indicator):
 		_hold_indicator = Node2D.new()
 		_hold_indicator.z_index = 10
+		_hold_indicator.hide()
 		_hold_indicator.draw.connect(_draw_hold_indicator)
 		add_child(_hold_indicator)
-	var p: Vector2 = _touch_policy.start.clamp(Vector2(30, 30), SCREEN - Vector2(30, 30))
-	_hold_indicator.position = p * size / SCREEN
+	if not _hold_indicator.visible:
+		_hold_ring_radius = _measure_hold_ring()
+	# Center the ring under the contact, including at the game frame edges.
+	_hold_indicator.position = _touch_policy.point * size / SCREEN
 	_hold_indicator.scale = size / SCREEN
 	_hold_indicator.show()
 	_hold_indicator.queue_redraw()

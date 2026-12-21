@@ -64,6 +64,7 @@ var mosaic_level := 0 # 0..256, white and coarse at 256; never kept in a save
 
 var _stands := StandTable.new()
 var _awaited: Variant = null # the place whose sprite the timeline waits for, -1 for all
+var _observe_expression := Callable() # only set on speculative stages
 var _later: Array[Dictionary] = [] # {left, change}: expression changes waiting for their time
 var _cues: Array = []
 var _cursor := 0
@@ -505,10 +506,18 @@ func window_portrait(line: Dictionary) -> String:
 	return str(expression_portraits.get(str(speaker), line.portrait))
 
 
+func observe_expressions(observer: Callable) -> void:
+	_observe_expression = observer
+	for plane: Variant in _planes.values():
+		plane.observe_expressions(observer)
+
+
 func _express(change: Dictionary, composed := false) -> void:
 	if change.has("portrait"):
 		expression_portraits[str(change.character)] = change.portrait
 	_stands.express(change, composed)
+	if _observe_expression.is_valid():
+		_observe_expression.call(_stands.picture(), str(change.get("portrait", "")))
 
 
 ## Whatever was still waiting for its time happens now.
@@ -1033,6 +1042,7 @@ func plane_pictures() -> Dictionary:
 func _plane_stage(number: int) -> Variant:
 	if not _planes.has(number):
 		_planes[number] = get_script().new()
+		_planes[number]._observe_expression = _observe_expression
 	return _planes[number]
 
 

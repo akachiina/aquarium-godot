@@ -8,6 +8,7 @@ extends RefCounted
 
 const PerfCapture := preload("res://diagnostics/performance_capture.gd")
 const WorkingSet := preload("res://presentation/image_working_set.gd")
+const SPECULATIVE_PRIORITY := 1000000 # bounded background warmup, below every lookahead distance
 const ALONE := 2 # references to a texture only the cache holds: its entry and the one asking
 
 var misses := 0 ## pictures that had to be built while the main thread waited
@@ -49,6 +50,7 @@ func request(key: String, build: Callable, priority := 0) -> void:
 		_queue[key].priority = mini(_queue[key].priority, priority)
 	elif _running.has(key):
 		_running[key].priority = mini(_running[key].priority, priority)
+		_running[key].erase("discard")
 	elif _ready.has(key):
 		_ready[key].priority = mini(_ready[key].priority, priority)
 	elif not _failed.has(key):
@@ -94,6 +96,7 @@ func load_now(key: String, build: Callable) -> Texture2D:
 	misses += 1
 	_queue.erase(key)
 	if _running.has(key):
+		_running[key].erase("discard")
 		_collect(key)
 	if not _ready.has(key):
 		var started := Time.get_ticks_usec() if PerfCapture.current != null else -1
@@ -124,21 +127,38 @@ func pump(budget_usec := 4000) -> void:
 	if not _ready.is_empty():
 		var start := Time.get_ticks_usec()
 		for key: String in _by_priority(_ready):
+			var speculative: bool = _ready[key].priority >= SPECULATIVE_PRIORITY
 			_upload(key)
-			if Time.get_ticks_usec() - start >= budget_usec:
+			if speculative or Time.get_ticks_usec() - start >= budget_usec:
 				break
 	# While all workers are occupied, the queue can still receive priority changes; sort only
 	# when a worker can actually consume it. This also avoids idle-frame sort allocations.
 	if not _queue.is_empty() and _running.size() < _workers:
 		for key: String in _by_priority(_queue):
+			var speculative: bool = _queue[key].priority >= SPECULATIVE_PRIORITY
+			if speculative and not _running.is_empty():
+				break # warmups use one otherwise idle decode worker
 			_start(key)
-			if _running.size() >= _workers:
+			if speculative or _running.size() >= _workers:
 				break
 	_trim()
 
 
 func idle() -> bool:
 	return _queue.is_empty() and _running.is_empty() and _ready.is_empty()
+
+
+## Leaving a speculative screen does not wait for pixels that are currently decoding.
+func cancel_speculative() -> void:
+	for key: String in _queue.keys():
+		if _queue[key].priority >= SPECULATIVE_PRIORITY:
+			_queue.erase(key)
+	for key: String in _ready.keys():
+		if _ready[key].priority >= SPECULATIVE_PRIORITY:
+			_ready.erase(key)
+	for work: Dictionary in _running.values():
+		if work.priority >= SPECULATIVE_PRIORITY:
+			work["discard"] = true
 
 
 ## Forgets the requests not yet started that are not among `keys`.
@@ -231,7 +251,8 @@ func _collect(key: String) -> void:
 		if job.result.has("worker_start"):
 			PerfCapture.current.worker_completed(job.result.worker_start, job.result.worker_end)
 	_running.erase(key)
-	_ready[key] = {"image": job.result.get("image"), "priority": job.priority}
+	if not job.get("discard", false):
+		_ready[key] = {"image": job.result.get("image"), "priority": job.priority}
 
 
 func _upload(key: String) -> void:

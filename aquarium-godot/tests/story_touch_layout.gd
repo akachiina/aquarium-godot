@@ -58,6 +58,21 @@ func run() -> void:
 	panel.handle_event(drag(target - Vector2(70, 0)))
 	panel.handle_event(finger(target, false))
 	check(slots == [7], "Drag away and back cannot save")
+	var slot_11 := Vector2(1870, panel._save_hit_rect(11).get_center().y)
+	var slot_12 := Vector2(slot_11.x, panel._save_hit_rect(12).get_center().y)
+	panel.handle_event(finger(target, true))
+	panel.handle_event(drag(slot_11))
+	check(panel.preview_slot() == 11, "Scrub reaches slot 11 from the wider rail")
+	panel.handle_event(drag(slot_12))
+	check(panel.preview_slot() == 12, "Scrub reaches slot 12 without selecting page navigation")
+	panel.handle_event(finger(slot_12, false))
+	check(panel.preview_slot() == 12 and slots == [7], "Scrub leaves a preview but never saves")
+	var card_point := panel._preview_rect(12).get_center()
+	check(panel.handle_event(finger(card_point, true)) and panel.handle_event(finger(card_point, false)),
+		"Tapping the read-only preview does not propagate to the story")
+	panel.handle_event(finger(slot_11, true))
+	panel.handle_event(finger(slot_11, false))
+	check(slots == [7, 11], "A new deliberate tap still activates slot 11")
 	var next_page := panel._save_nav(1) + Vector2(18, 20)
 	for i in 10:
 		panel.handle_event(finger(next_page, true))
@@ -66,7 +81,7 @@ func run() -> void:
 	var protected := panel._save_mark(0) + Vector2(18, 30)
 	panel.handle_event(finger(protected, true))
 	panel.handle_event(finger(protected, false))
-	check(slots == [7] and denials.has("MSG_SAVE_PROTECT"), "Larger touch does not override save protection")
+	check(slots == [7, 11] and denials.has("MSG_SAVE_PROTECT"), "Larger touch does not override save protection")
 
 	panel.reveal_touch_rail(Panels.PanelButton.QUICK, Vector2(30, 975))
 	panel._quick_progress = 1.0
@@ -78,7 +93,7 @@ func run() -> void:
 	check(panel._slider_drag == 5, "Expanded slider captures its own contact")
 	panel.handle_event(drag(Vector2(slider.end.x - 12, start.y)))
 	panel.handle_event(finger(Vector2(slider.end.x - 12, start.y), false))
-	check(panel._slider_drag == -1 and slots == [7], "Slider release cannot trigger Save")
+	check(panel._slider_drag == -1 and slots == [7, 11], "Slider release cannot trigger Save")
 
 	panel.reveal_touch_rail(Panels.PanelButton.CONTROL, Vector2(950, 1010))
 	panel._control_progress = 1.0

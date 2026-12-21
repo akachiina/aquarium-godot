@@ -12,10 +12,12 @@ const VERSION := 1
 var _path: String
 var _cards := {} # key -> {stamp, card}
 var _stamps := {} # "language/scene" -> what the story data was, until forget()
-var _queue := {} # key -> [snapshot, language], waiting for the worker
+var _queue := {} # key -> [snapshot, language, speculative], waiting for the worker
 var _failed := {} # keys that did not resolve, not to be asked again until forget()
 var _task := -1
 var _working := "" # the key the worker has
+var _priority := "" # an explicitly selected slot may cut ahead of thumbnail work
+var _pumped_frame := -1
 var _result := {}
 var _unsaved := false
 
@@ -36,50 +38,94 @@ func _init(directory: String) -> void:
 
 
 ## {id, text, speaker, character, stage, language}, or {} when there is none to trust.
-func get_card(snapshot: Dictionary, language: String) -> Dictionary:
-	var entry: Variant = _cards.get(_key(snapshot, language))
+func get_card(snapshot: Dictionary, language: String, key := "") -> Dictionary:
+	var entry: Variant = _cards.get(_key(snapshot, language) if key.is_empty() else key)
 	if not entry is Dictionary or entry.get("stamp") != _stamp(snapshot, language) or entry.stamp.is_empty():
 		return {}
 	return entry.card
 
 
-## Whether any language has a card of this save: then it is known to resolve.
+## Only the graph actually used for restore can certify a tagged save.
 func knows(snapshot: Dictionary) -> bool:
-	return not get_card(snapshot, Runner.language_of(snapshot, "jp")).is_empty() or not get_card(snapshot, "jp").is_empty() or not get_card(snapshot, "en").is_empty()
+	return not get_card(snapshot, Runner.language_of(snapshot, "en")).is_empty()
 
 
-## Whether this save was found not to resolve.
-func failed(snapshot: Dictionary) -> bool:
-	return not _failed.is_empty() and (_failed.has(_key(snapshot, "jp")) or _failed.has(_key(snapshot, "en")))
+## A failure belongs to the requested graph, not every locale of the save.
+func failed(snapshot: Dictionary, language := "en") -> bool:
+	return not _failed.is_empty() and _failed.has(_key(snapshot, Runner.language_of(snapshot, language)))
+
+
+## Retry explicitly selected saves. A failed preview is not permanent evidence
+## that the scripts or their derived cache are still unavailable.
+func prioritize(snapshot: Dictionary, language: String, key: String) -> void:
+	_failed.erase(key)
+	request(snapshot, language, key)
+	if _queue.has(key):
+		_priority = key
+
+
+func pending(key: String) -> bool:
+	return _working == key or _queue.has(key)
 
 
 func put(snapshot: Dictionary, card: Dictionary) -> void:
+	if not card.is_empty():
+		_failed.erase(_key(snapshot, str(card.language)))
 	_store_card(snapshot, card)
 	_flush()
 
 
 ## Asks for a card to be worked out. False when it is known that there is none.
-func request(snapshot: Dictionary, language: String) -> bool:
-	var key := _key(snapshot, language)
+func request(snapshot: Dictionary, language: String, key := "", speculative := false) -> bool:
+	if key.is_empty():
+		key = _key(snapshot, language)
 	if _failed.has(key):
 		return false
-	if key != _working and not _queue.has(key):
+	if _queue.has(key):
+		if not speculative:
+			_queue[key][2] = false
+	elif key != _working:
 		# Repainting the same pending card does not need another copy of its snapshot.
-		_queue[key] = [snapshot.duplicate(true), _normal(language)]
+		_queue[key] = [snapshot.duplicate(true), _normal(language), speculative]
 	return true
+
+
+func cancel_speculative() -> void:
+	for key: String in _queue.keys():
+		if _queue[key][2]:
+			_queue.erase(key)
+
+
+func _next_job() -> String:
+	if _queue.has(_priority):
+		return _priority
+	for key: String in _queue:
+		if not _queue[key][2]:
+			return key
+	return _queue.keys()[0]
+
+
+## A menu can share the pump with Main without multiplying its per-frame work.
+func pump_frame(allow_flush := true) -> void:
+	var frame := Engine.get_process_frames()
+	if _pumped_frame != frame:
+		_pumped_frame = frame
+		pump(allow_flush)
 
 
 ## Takes what the worker has finished and gives it the next one. Call once a frame while cards are
 ## being waited for.
-func pump() -> void:
+func pump(allow_flush := true) -> void:
 	if _task >= 0:
 		if not WorkerThreadPool.is_task_completed(_task):
 			return
 		_collect()
 	if _queue.is_empty():
-		_flush()
+		if allow_flush:
+			_flush()
 		return
-	_working = _queue.keys()[0]
+	_working = _next_job()
+	_priority = ""
 	var job: Array = _queue[_working]
 	_queue.erase(_working)
 	var result := {"snapshot": job[0], "language": job[1]}
@@ -125,7 +171,7 @@ static func rebuild(snapshot: Dictionary, language: String) -> Dictionary:
 			scenes[name] = Library.read(wanted, name)
 		return scenes[name]
 	var runner := Runner.new(_normal(language), load_scene)
-	if snapshot.is_empty() or not runner.restore(snapshot):
+	if snapshot.is_empty() or not runner.restore(snapshot, false):
 		return {}
 	return Runner.card_of(runner)
 
@@ -137,6 +183,7 @@ func _collect() -> void:
 	if card.is_empty():
 		_failed[_working] = true
 	else:
+		_failed.erase(_working)
 		_store_card(_result.snapshot, card)
 	_working = ""
 	_result = {}
@@ -192,6 +239,11 @@ static func _digest(bytes: PackedByteArray) -> String:
 	hashing.start(HashingContext.HASH_SHA256)
 	hashing.update(bytes)
 	return hashing.finish().hex_encode()
+
+
+## The UI can reuse this key while it holds an unchanged snapshot.
+static func lookup_key(snapshot: Dictionary, language: String) -> String:
+	return _key(snapshot, language)
 
 
 static func _key(snapshot: Dictionary, language: String) -> String:

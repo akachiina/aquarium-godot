@@ -355,6 +355,11 @@ func _publish_mod_grid() -> void:
 		"can_save": can_save, "scale": size / SCREEN, "operation": ["move", "delete", "comment"][_operation] if _operation >= 0 else ""})
 
 
+## The page this retained overlay will show the next time it opens.
+func current_page() -> int:
+	return _page
+
+
 func open(save: bool, shared_bars_visible := false) -> void:
 	_mount_mod_grid()
 	if _mod_grid != null:
@@ -366,7 +371,6 @@ func open(save: bool, shared_bars_visible := false) -> void:
 	_back_age = -1.0
 	_card_glow.visible = _mod_grid == null
 	_tab_overlay.modulate.a = 1.0
-	_cards.forget()
 	modulate.a = 1.0
 	set_process(true)
 	if _save != save:
@@ -398,6 +402,8 @@ func open(save: bool, shared_bars_visible := false) -> void:
 func _process(delta: float) -> void:
 	if not visible:
 		return
+	if _cards != null:
+		_cards.pump_previews()
 	var ticks := BarMotion.ticks(float(_settings.value("menu_animation_speed", 50)))
 	_badge_remainder += delta * 60.0
 	var frames := floori(_badge_remainder)
@@ -490,6 +496,11 @@ func handle_event(event: InputEvent) -> void:
 	if event is InputEventMouseMotion or event is InputEventScreenDrag:
 		_keyboard_selection = false
 		_pointer = make_input_local(event).position * SCREEN / size
+		# Hover belongs to the glow layer; don't rebuild every stable card
+		# and all its draw commands for every mouse or touch-motion event.
+		if _mod_grid != null:
+			_queue_mod_grid()
+		return
 	elif (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed:
 		_keyboard_selection = false
 		_pointer = make_input_local(event).position * SCREEN / size
@@ -697,12 +708,14 @@ func _set_operation(operation: int) -> void:
 func _activate_slot(slot: int) -> void:
 	if slot > Saves.SLOT_COUNT and (_save or _operation != -1):
 		return
+	# The receiver validates ordinary LOAD/SAVE selections. Only management
+	# operations need to inspect the entry here.
+	if _operation == -1:
+		slot_requested.emit(slot, _save)
+		return
 	var store := _cards.store
 	var entry := store.peek(slot)
-	if _operation == -1:
-		if not _save or slot <= Saves.SLOT_COUNT:
-			slot_requested.emit(slot, _save)
-	elif _operation == 0 and _move_source > 0:
+	if _operation == 0 and _move_source > 0:
 		if slot != _move_source and slot <= Saves.SLOT_COUNT and not entry.get("locked", false):
 			var source := _move_source
 			_confirm_operation(4, 229, func(): return store.move_slot(source, slot))

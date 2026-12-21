@@ -211,6 +211,9 @@
  "aquarium.title.bundled_mods": [],
  "config.sample.game": [],
  "save.empty": [],
+ "save.load_unavailable": [],
+ "save.preview_loading": [],
+ "save.preview_unavailable": [],
  "story.no_previous": [],
  "story.returned_previous_choice": []
 }

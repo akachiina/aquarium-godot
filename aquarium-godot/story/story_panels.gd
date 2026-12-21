@@ -36,6 +36,9 @@ const SAVE_X := 1875.0
 const TOUCH_BAR_SCALE := 1.22
 const TOUCH_QUICK_SCALE := 1.18
 const TOUCH_SAVE_SCALE := 1.12
+# A 144-unit band projects to 48 dp when the 1080-high frame uses 360 dp.
+# Corners remain disjoint: Save takes the right edge; Quick Config the lower left.
+const HOLD_EDGE_BAND := 144.0
 const SAVE_ROWS := 12
 const SAVE_PAGES := Saves.TOTAL_SLOTS / SAVE_ROWS
 # Each native mode owns its pin and may still be leaving while the other enters.
@@ -105,6 +108,13 @@ var _quick_progress := 0.0
 var _quick_focus := -1
 var _save_progress := 0.0
 var _save_focus := -1
+var _save_touch := -1
+var _save_touch_item := -1 # -1 = closed rail, -2 = read-only preview
+var _save_touch_preview := -1
+var _save_touch_origin := Vector2.ZERO
+var _save_touch_scrub := false
+var _save_touch_contested := false
+var _touch_pins_hidden := false
 var _touch_rail := PanelButton.NONE # keep the tapped edge open for a second tap, without inventing focus
 var _save_page := 0
 var _save_locked := false
@@ -200,6 +210,10 @@ func set_obscured(obscured: bool) -> void:
 
 ## The operating system or an overlay can take the release event; abandon only contact-owned state.
 func release_pointer() -> void:
+	_touch_pins_hidden = false
+	_save_touch = -1
+	_save_touch_item = -1
+	_save_touch_preview = -1
 	_touch_layout_contact = -1
 	_touch_layout_target = Vector2i.ZERO
 	_preview_slider = -1
@@ -288,21 +302,26 @@ func _speed_value(x: float) -> int:
 
 
 func _open_on_touch(rail: int) -> bool:
-	return _touch_rail == rail or (_touch_rail == PanelButton.NONE and \
+	return _touch_rail == rail or (_touch_rail == PanelButton.NONE and not _touch_pins_hidden and \
 			((rail == PanelButton.CONTROL and _control_locked) or (rail == PanelButton.SAVE and _save_locked)))
 
 
 func _touch_edge(point: Vector2) -> int:
-	if _save_enabled() and point.x >= SCREEN.x - 96.0:
+	var band := HOLD_EDGE_BAND if _touch_hold else 96.0
+	if _save_enabled() and point.x >= SCREEN.x - band:
 		return PanelButton.SAVE
-	if _quick_enabled() and QUICK_AREA.has_point(point) and point.x < 86.0:
+	if _quick_enabled() and point.y >= (QUICK_AREA.position.y - 30.0 if _touch_hold else QUICK_AREA.position.y) \
+			and point.x < (band if _touch_hold else 86.0):
 		return PanelButton.QUICK
-	if point.x >= 817.0 and point.y >= 972.0:
+	if point.x >= 817.0 and point.y >= (SCREEN.y - band if _touch_hold else 972.0):
 		return PanelButton.CONTROL
 	return PanelButton.NONE
 
 
 func _point_at(point: Vector2, touch: bool) -> void:
+	if not touch:
+		_save_touch_preview = -1
+		_save_touch = -1
 	_pointer = point
 	_control_focus = -1
 	_quick_focus = -1
@@ -329,7 +348,7 @@ func _process(delta: float) -> void:
 	var hovered := not adapted_touch() and _on_control_edge(_pointer)
 	if not hovered:
 		_prevent_hover = false
-	var target := 1.0 if (_control_locked or _control_focus >= 0 or ((hovered or _touch_rail == PanelButton.CONTROL) and not _prevent_hover)) \
+	var target := 1.0 if ((_control_locked and not _touch_pins_hidden) or _control_focus >= 0 or ((hovered or _touch_rail == PanelButton.CONTROL) and not _prevent_hover)) \
 		else 0.0
 	if not _speed_key.is_empty() or (adapted_touch() \
 			and _touch_rail not in [PanelButton.NONE, PanelButton.CONTROL]):
@@ -340,7 +359,7 @@ func _process(delta: float) -> void:
 	var quick_next := move_toward(_quick_progress, float(quick_open), step)
 	var save_hover := not adapted_touch() and _pointer.x < SCREEN.x and _pointer.x >= SAVE_X
 	var save_open := _save_enabled() and (save_hover or _save_focus >= 0 or _touch_rail == PanelButton.SAVE \
-		or (_save_locked and (not adapted_touch() or _touch_rail == PanelButton.NONE)))
+		or (_save_locked and not _touch_pins_hidden and (not adapted_touch() or _touch_rail == PanelButton.NONE)))
 	var save_next := move_toward(_save_progress, float(save_open), step)
 	if control_next != _control_progress or quick_next != _quick_progress or save_next != _save_progress:
 		_control_progress = control_next
@@ -350,7 +369,7 @@ func _process(delta: float) -> void:
 	for key: String in _speed_bars:
 		var bar: SpeedBar = _speed_bars[key]
 		var over_edge := Rect2(bar.x, 1044, SCREEN.x - bar.x, 36).has_point(_pointer)
-		var show_bar := key == _speed_key and (bar.pinned or _speed_drag or over_edge \
+		var show_bar := key == _speed_key and ((bar.pinned and not _touch_pins_hidden) or _speed_drag or over_edge \
 			or (adapted_touch() and _touch_rail == PanelButton.SPEED))
 		if bar.advance(show_bar, delta, _motion_ticks):
 			queue_redraw()
@@ -373,7 +392,9 @@ func closed_touch_rail(point: Vector2) -> int:
 				and _touch_rail != PanelButton.CONTROL:
 			return PanelButton.CONTROL
 		return PanelButton.NONE
-	if _adaptive_target(point).x != PanelButton.NONE:
+	# A visible/opening/closing touch panel owns outside contacts, even over
+	# another launch band. Dismissing and opening are separate gestures.
+	if touch_panel_owns_input():
 		return PanelButton.NONE
 	match _touch_edge(point):
 		PanelButton.SAVE:
@@ -385,7 +406,7 @@ func closed_touch_rail(point: Vector2) -> int:
 		PanelButton.CONTROL:
 			if not _speed_key.is_empty():
 				var speed: SpeedBar = _speed_bars[_speed_key]
-				if not speed.pinned and speed.alpha == 0 and _touch_rail != PanelButton.SPEED:
+				if (not speed.pinned or _touch_pins_hidden) and speed.alpha == 0 and _touch_rail != PanelButton.SPEED:
 					return PanelButton.SPEED
 			elif _control_progress < 0.8 and not _open_on_touch(PanelButton.CONTROL):
 				return PanelButton.CONTROL
@@ -410,7 +431,7 @@ func _adaptive_target(point: Vector2) -> Vector2i:
 	var halo := Vector2(40, 32) if _touch_roomy else Vector2.ZERO
 	var speed: SpeedBar = _speed_bars.get(_speed_key)
 	var rects: Array[Rect2] = []
-	if speed != null and speed.alpha > 0:
+	if speed != null and speed.alpha > 0 and (not _touch_pins_hidden or _touch_rail == PanelButton.SPEED):
 		var pos := Vector2(speed.x, speed.y)
 		rects.assign([Rect2(pos + Vector2(68, 0), Vector2(199, 36)),
 			Rect2(pos + Vector2(336, 0), Vector2(54, 36)), Rect2(pos + Vector2(390, 0), Vector2(50, 36))])
@@ -443,6 +464,26 @@ func _adaptive_target(point: Vector2) -> Vector2i:
 	return Vector2i.ZERO
 
 
+## Keep the modal shield up until the outgoing art is off screen.
+func touch_panel_owns_input() -> bool:
+	if not adapted_touch() or not visible:
+		return false
+	if _touch_layout_contact >= 0 or _save_touch >= 0 or _touch_rail != PanelButton.NONE:
+		return true
+	if _control_progress > 0.0 or _quick_progress > 0.0 or _save_progress > 0.0:
+		return true
+	if not _speed_key.is_empty():
+		var bar: SpeedBar = _speed_bars[_speed_key]
+		return bar.alpha > 0 or (bar.pinned and not _touch_pins_hidden)
+	return false
+
+
+func _dismiss_touch_panels() -> void:
+	_touch_pins_hidden = true # Don't change saved pin choices or mouse behavior.
+	_touch_rail = PanelButton.NONE
+	_save_touch_preview = -1
+
+
 func _handle_adaptive_touch(event: InputEvent, hold_to_reveal: bool) -> bool:
 	var point: Vector2 = make_input_local(event).position * SCREEN / size
 	if event is InputEventScreenTouch and event.canceled:
@@ -473,7 +514,7 @@ func _handle_adaptive_touch(event: InputEvent, hold_to_reveal: bool) -> bool:
 		if edge != PanelButton.NONE and not hold_to_reveal:
 			target = Vector2i(edge, -1)
 		if target.x == PanelButton.NONE:
-			if _touch_rail == PanelButton.NONE:
+			if not touch_panel_owns_input():
 				return false
 			# An outside tap dismisses without advancing. A drag away does neither.
 			target = Vector2i(PanelButton.SURFACE, 1)
@@ -516,7 +557,7 @@ func _handle_adaptive_touch(event: InputEvent, hold_to_reveal: bool) -> bool:
 		return true
 	if activate == Vector2i(PanelButton.SURFACE, 1):
 		if _adaptive_target(point).x == PanelButton.NONE:
-			_touch_rail = PanelButton.NONE
+			_dismiss_touch_panels()
 		return true
 	if _adaptive_target(point) != activate:
 		return true
@@ -538,7 +579,98 @@ func _handle_adaptive_touch(event: InputEvent, hold_to_reveal: bool) -> bool:
 	return true
 
 
+# Allocate the vertical space between neighboring markers once, by their
+# actual art centers. A finger crossing the narrow gaps still owns one slot.
+func _save_touch_row(y: float) -> int:
+	if y < _save_hit_rect(1).position.y - 5 or y >= _save_hit_rect(SAVE_ROWS).end.y + 5:
+		return -1
+	for item in range(1, SAVE_ROWS):
+		var split := (_save_hit_rect(item).get_center().y + _save_hit_rect(item + 1).get_center().y) * 0.5
+		if y < split:
+			return item
+	return SAVE_ROWS
+
+
+func _save_touch_at(point: Vector2) -> int:
+	if not Rect2(SCREEN.x - 96.0, 0, 96.0, SCREEN.y).has_point(point):
+		return -1
+	var slot := _save_touch_row(point.y)
+	if slot > 0:
+		return slot
+	for item: int in [0, SAVE_ROWS + 1, SAVE_ROWS + 2]:
+		var rect := _save_hit_rect(item)
+		if point.y >= rect.position.y and point.y < rect.end.y:
+			return item
+	return -1
+
+
+func _handle_save_touch(event: InputEvent, hold_to_reveal: bool) -> bool:
+	if not (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		return false
+	if _touch_layout_contact >= 0 or (_save_touch < 0 and (event is InputEventScreenDrag or not event.pressed)):
+		return false
+	if _save_touch >= 0 and event.index != _save_touch:
+		if event is InputEventScreenTouch and event.pressed:
+			_save_touch_contested = true
+		return true
+
+	var point: Vector2 = make_input_local(event).position * SCREEN / size
+	if event is InputEventScreenTouch and event.canceled:
+		release_pointer()
+		return true
+
+	if _save_touch < 0:
+		var active := _save_progress >= 0.8 and (_open_on_touch(PanelButton.SAVE) or not adapted_touch())
+		var edge_x := SCREEN.x - 96.0 if adapted_touch() else SAVE_X
+		var on_edge := Rect2(edge_x, 0, SCREEN.x - edge_x, SCREEN.y).has_point(point)
+		var preview := preview_slot()
+		var on_preview := not on_edge and _save_touch_preview > 0 and preview > 0 and _preview_rect(preview).has_point(point)
+		if not on_preview and (not _save_enabled() or not on_edge or (hold_to_reveal and not active)):
+			_save_touch_preview = -1
+			return false
+		_save_touch = event.index
+		_save_touch_origin = point
+		_save_touch_item = -2 if on_preview else (_save_touch_at(point) if active else -1)
+		_save_touch_scrub = false
+		_save_touch_contested = false
+		if not on_preview:
+			_save_touch_preview = _save_touch_item
+			if active:
+				reveal_touch_rail(PanelButton.SAVE, point)
+			else:
+				queue_redraw()
+		return true
+
+	if event is InputEventScreenDrag:
+		var next := _save_touch_row(point.y)
+		if point.distance_to(_save_touch_origin) > 35.0 or (next > 0 and next != _save_touch_item):
+			_save_touch_scrub = true
+		if not _save_touch_contested and next > 0 and point.x >= SCREEN.x - 144.0 \
+				and _save_touch_item > 0 and _save_touch_item <= SAVE_ROWS:
+			if _save_touch_preview != next:
+				_save_touch_preview = next
+				queue_redraw()
+		return true
+
+	var item := _save_touch_item
+	_pointer = Vector2(-1, -1)
+	_save_touch = -1
+	_save_touch_item = -1
+	if not _save_touch_scrub and not _save_touch_contested and point.distance_to(_save_touch_origin) <= 35.0:
+		if item == -1:
+			reveal_touch_rail(PanelButton.SAVE, point)
+		elif item >= 0 and item == _save_touch_at(point):
+			_save_touch_preview = -1
+			_save_activate(item)
+	if _save_touch_contested:
+		_save_touch_preview = -1
+	queue_redraw()
+	return true
+
+
 func handle_event(event: InputEvent, hold_to_reveal := false) -> bool:
+	if _handle_save_touch(event, hold_to_reveal):
+		return true
 	if adapted_touch() and (event is InputEventScreenTouch or event is InputEventScreenDrag):
 		return _handle_adaptive_touch(event, hold_to_reveal)
 	if not _quick_enabled():
@@ -634,8 +766,7 @@ func handle_event(event: InputEvent, hold_to_reveal := false) -> bool:
 		_focus_side(1)
 		return true
 	if event.is_action_pressed("ui_down") and _control_focus == -1 and _speed_key.is_empty():
-		_pointer = Vector2(-1, -1)
-		_touch_rail = PanelButton.NONE
+		release_pointer()
 		_control_focus = 0
 	elif _control_focus == -1:
 		return false
@@ -666,8 +797,7 @@ func _save_enabled() -> bool:
 
 
 func _focus_side(direction: int) -> void:
-	_pointer = Vector2(-1, -1)
-	_touch_rail = PanelButton.NONE
+	release_pointer()
 	_quick_focus = 0 if direction < 0 else -1
 	_save_focus = 1 if direction > 0 else -1
 	_control_focus = -1
@@ -804,12 +934,15 @@ func _save_activate(item: int) -> void:
 
 
 func _scroll_save(direction: int) -> void:
+	_save_touch_preview = -1
 	_save_page = clampi(_save_page + direction, 0, SAVE_PAGES - 1)
 
 
 func preview_slot() -> int:
 	if not _save_enabled() or _save_progress < 0.8:
 		return -1
+	if _save_touch_preview > 0:
+		return _save_page * SAVE_ROWS + _save_touch_preview
 	var slot := _save_item(_pointer.y) if _pointer.x >= SAVE_X and _pointer.x < SCREEN.x else _save_focus
 	if adapted_touch():
 		var target := _adaptive_target(_pointer)
@@ -894,6 +1027,7 @@ func _draw() -> void:
 		_draw_save()
 	if save_cards != null:
 		var outer := Transform2D(0.0, size / SCREEN, 0.0, Vector2.ZERO)
+		draw_set_transform_matrix(outer)
 		for preview in _previews:
 			save_cards.draw_card(self, preview.slot, _preview_rect(preview.slot).position, true,
 				false, preview.opacity(), false, outer)
@@ -974,6 +1108,13 @@ func _update_preview(delta: float) -> void:
 		if not _previews.is_empty():
 			_previews.back().closing = true
 		if target > 0:
+			# Touch strokes may cross many slots faster than the normal fade.
+			# Never queue their obsolete thumbnails behind the current target.
+			if _touch_rail == PanelButton.SAVE:
+				while _previews.size() > 1:
+					_previews.pop_front()
+				if not _previews.is_empty() and _previews.back().age <= 1.0:
+					_previews.pop_back()
 			_previews.append(SlotPreview.new(target, _motion_ticks))
 		_preview_target = target
 	if _previews.is_empty() or (_previews.size() == 1 and not _previews[0].closing
@@ -1049,6 +1190,8 @@ func _update_feedback(delta: float) -> void:
 
 
 func _focused_button() -> Vector2i:
+	if _save_touch_preview > 0 and _save_progress >= 0.8:
+		return Vector2i(PanelButton.SAVE, _save_touch_preview - 1)
 	if _slider_drag >= 0:
 		return Vector2i(PanelButton.QUICK, _slider_drag)
 	if adapted_touch():

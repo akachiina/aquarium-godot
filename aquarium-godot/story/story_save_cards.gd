@@ -30,6 +30,8 @@ class PictureBox extends Control:
 			visuals.draw_picture(ink, stage, Rect2(Vector2.ZERO, size), opacity, Transform2D.IDENTITY, true))
 
 	func show_picture(renderer: Visuals, picture: Dictionary, rect: Rect2, alpha: float) -> void:
+		var refresh := not visible or visuals != renderer or not is_same(stage, picture) \
+			or size != rect.size or not is_equal_approx(opacity, alpha)
 		position = rect.position
 		if visuals != null and visuals != renderer:
 			visuals.let_go(ink)
@@ -38,7 +40,8 @@ class PictureBox extends Control:
 		stage = picture
 		opacity = alpha
 		show()
-		ink.queue_redraw()
+		if refresh:
+			ink.queue_redraw()
 
 	func retire() -> void:
 		hide()
@@ -74,6 +77,9 @@ var _font: Font
 var _visuals: Visuals
 var _language: String
 var _titles := {} # language -> {script: title}
+var _slots := {} # catalogue revision -> per-slot display entry and lookup key
+var _catalog_revision := -1
+const REDRAW_PENDING := &"save_cards_redraw_pending"
 
 
 func _init(atlas: Pages, saves: Saves, font: Font, visuals: Visuals, language: String) -> void:
@@ -92,6 +98,7 @@ func set_language(language: String) -> void:
 ## Asks again about saves that did not resolve: the story data may only have been missing.
 func forget() -> void:
 	store.cards.forget()
+	_slots.clear()
 
 
 func set_visuals(visuals: Visuals) -> void:
@@ -141,11 +148,11 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		highlighted := false, opacity := 1.0, editing := false, outer := Transform2D.IDENTITY) -> void:
 	if opacity <= 0.0:
 		return
-	var entry := store.stored(slot)
-	var found: Variant = _line_of(canvas, entry.get("snapshot", {}))
+	var record := _display_record(slot)
+	var entry: Dictionary = record.entry
+	var found: Variant = _line_of(canvas, record)
+	var unresolved: bool = entry.has("snapshot") and found is Dictionary and (found as Dictionary).is_empty()
 	var line: Dictionary = found if found != null else {}
-	if found != null and line.is_empty() and entry.has("snapshot"):
-		entry = {"locked": true} # an unresolvable save reads as locked
 	var thumbnail := Rect2(position + (Vector2(8, 43) if edge else Vector2(24, 48)), Vector2(278, 156))
 	if edge:
 		# CSaveInfo grows/shrinks the backing plate around its center. Its text
@@ -161,8 +168,15 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		canvas.draw_string(_font, position + Vector2(14, 33), str(number), HORIZONTAL_ALIGNMENT_LEFT,
 			-1, 22, Color(Color("#ee88a8"), opacity))
 		canvas.draw_line(position + Vector2(14, 37), position + Vector2(625, 37), Color(Color("#d9d9d9"), opacity))
-	_atlas.draw_page(canvas, _atlas.first_page(4 if slot >= Saves.AUTO_FIRST or entry.get("locked", false) else 3), position, opacity)
-	if found == null: # its turn has not come
+	_atlas.draw_page(canvas, _atlas.first_page(4 if slot >= Saves.AUTO_FIRST or unresolved or entry.get("locked", false) else 3),
+		position, opacity)
+	if found == null or unresolved:
+		_placeholder(canvas, thumbnail, unresolved, opacity)
+		var note := str(entry.get("comment", "")).left(64)
+		if not note.is_empty():
+			canvas.draw_multiline_string(_font, position + (Vector2(300, 64) if edge else Vector2(330, 72)),
+				note, HORIZONTAL_ALIGNMENT_LEFT, 295, 24, 5, Color(Color("#54434d"), opacity))
+		_draw_timestamp(canvas, entry, position, edge, opacity)
 		return
 	if line.is_empty():
 		_atlas.draw_page(canvas, _atlas.first_page(37), thumbnail.position, opacity)
@@ -195,7 +209,9 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 		canvas.draw_multiline_string(_font, note_position, note,
 			HORIZONTAL_ALIGNMENT_CENTER, 333, 24, 4, Color(Color("#21e8fa"), opacity))
 		return
-	_picture(canvas, line.stage, thumbnail, opacity, outer)
+	var picture_state := _picture(canvas, line.stage, thumbnail, opacity, outer)
+	if picture_state != Visuals.ThumbnailState.READY:
+		_placeholder(canvas, thumbnail, picture_state == Visuals.ThumbnailState.UNAVAILABLE, opacity)
 	var title := _title_of(str(line.id), Runner.scene_of(entry.get("snapshot", {})))
 	if not title.is_empty():
 		_label(canvas, position + (Vector2(7, 29) if edge else Vector2(32, 29)), title, 24, Color("#fa85a9"), opacity)
@@ -211,27 +227,44 @@ func draw_card(canvas: CanvasItem, slot: int, position: Vector2, edge := false,
 			HORIZONTAL_ALIGNMENT_LEFT, 295, 24, 6, 5, Color(Color.BLACK, opacity))
 		canvas.draw_multiline_string(_font, text_position, visible_excerpt,
 			HORIZONTAL_ALIGNMENT_LEFT, 295, 24, 6, Color(Color("#fff074"), opacity))
-	var time := format_timestamp(entry)
-	_label(canvas, position + (Vector2(300, 207) if edge else Vector2(325, 207)),
-		time, 24, Color("#00e8ed"), opacity)
+	_draw_timestamp(canvas, entry, position, edge, opacity)
+
+
+func _draw_timestamp(canvas: CanvasItem, entry: Dictionary, position: Vector2, edge: bool, opacity: float) -> void:
+	if entry.has("saved_at"):
+		_label(canvas, position + (Vector2(300, 207) if edge else Vector2(325, 207)),
+			format_timestamp(entry), 24, Color("#00e8ed"), opacity)
+
+
+func _placeholder(canvas: CanvasItem, thumbnail: Rect2, unresolved: bool, opacity: float) -> void:
+	canvas.draw_rect(thumbnail, Color(Color("#fbf1f5"), opacity))
+	canvas.draw_rect(thumbnail, Color(Color("#ee88a8"), opacity), false, 2)
+	var text := UiLocale.text("save.preview_unavailable", "Preview unavailable" if _language == "en" else "プレビューを表示できません") if unresolved \
+		else UiLocale.text("save.preview_loading", "Loading preview…" if _language == "en" else "プレビューを読み込み中…")
+	canvas.draw_string(_font, Vector2(thumbnail.position.x + 4, thumbnail.get_center().y + 8), text,
+		HORIZONTAL_ALIGNMENT_CENTER, thumbnail.size.x - 8, 22, Color(Color("#62505c"), opacity))
 
 
 func draw_thumbnail(canvas: CanvasItem, slot: int, position: Vector2, outer := Transform2D.IDENTITY) -> void:
 	var thumbnail := Rect2(position + Vector2(24, 48), Vector2(278, 156))
-	var found: Variant = _line_of(canvas, store.stored(slot).get("snapshot", {}))
+	var record := _display_record(slot)
+	var found: Variant = _line_of(canvas, record)
 	if found == null:
 		return
 	var line: Dictionary = found
 	if line.is_empty():
-		_atlas.draw_page(canvas, _atlas.first_page(37), thumbnail.position, 1.0)
+		if not record.entry.has("snapshot"):
+			_atlas.draw_page(canvas, _atlas.first_page(37), thumbnail.position, 1.0)
 	else:
 		_picture(canvas, line.stage, thumbnail, 1.0, outer)
 
 
 ## A slot's screen, once its pictures are there: the menu opens at once and they appear as they
 ## arrive, as the original's thumbnails do.
-func _picture(canvas: CanvasItem, stage: Dictionary, destination: Rect2, opacity: float, outer: Transform2D) -> void:
-	if _visuals.thumbnail_ready(stage):
+func _picture(canvas: CanvasItem, stage: Dictionary, destination: Rect2, opacity: float,
+		outer: Transform2D) -> Visuals.ThumbnailState:
+	var state := _visuals.thumbnail_state(stage)
+	if state == Visuals.ThumbnailState.READY:
 		var row: PictureRow = canvas.get_node_or_null("SlotPictures")
 		if row == null:
 			row = PictureRow.new()
@@ -240,10 +273,10 @@ func _picture(canvas: CanvasItem, stage: Dictionary, destination: Rect2, opacity
 			canvas.add_child(row)
 			canvas.move_child(row, 0) # below the controls, including the additive hover overlay
 		row.next_box().show_picture(_visuals, stage, outer * destination, opacity)
-		return
-	_visuals.request_thumbnail(stage)
-	Visuals.cache().pump_frame(0) # fallback for a card outside the main process pump
-	_redraw_later(canvas)
+	elif state == Visuals.ThumbnailState.PENDING:
+		_visuals.request_thumbnail(stage)
+		_redraw_later(canvas)
+	return state
 
 
 ## Hide previews from the previous paint which were not used this time (empty slots, another page, etc.).
@@ -255,24 +288,57 @@ static func finish_pictures(canvas: CanvasItem) -> void:
 
 ## What a slot shows: its card, {} when it cannot be resolved, or null while a worker finds out
 ## (only saves from before there were cards, once).
-func _line_of(canvas: CanvasItem, snapshot: Dictionary) -> Variant:
+func _line_of(canvas: CanvasItem, record: Dictionary) -> Variant:
+	var snapshot: Dictionary = record.entry.get("snapshot", {})
 	if snapshot.is_empty():
 		return {}
-	var script_language := Runner.language_of(snapshot, _language)
-	var card := store.cards.get_card(snapshot, script_language)
+	# An unavailable campaign is not an empty slot and must not queue a replay.
+	if record.unavailable:
+		return {}
+	var card := store.cards.get_card(snapshot, record.language, record.key)
 	if not card.is_empty():
 		return card
-	if not store.cards.request(snapshot, script_language):
+	if not store.cards.request(snapshot, record.language, record.key):
 		return {}
-	store.cards.pump()
 	_redraw_later(canvas)
 	return null
 
 
+func _display_record(slot: int) -> Dictionary:
+	if _catalog_revision != store.catalog_revision:
+		_catalog_revision = store.catalog_revision
+		_slots.clear()
+	if not _slots.has(slot):
+		var entry := store.display_source(slot)
+		var snapshot: Dictionary = entry.get("snapshot", {})
+		var language := Runner.language_of(snapshot, _language)
+		_slots[slot] = {"entry": entry, "language": language,
+			"key": "" if snapshot.is_empty() else store.cards.lookup_key(snapshot, language),
+			"unavailable": not Runner.Campaigns.restore_error(snapshot).is_empty()}
+	return _slots[slot]
+
+
+func pump_previews() -> void:
+	store.cards.pump_frame()
+	Visuals.cache().pump_frame(1000)
+
+
 func _redraw_later(canvas: CanvasItem) -> void:
+	if not canvas.is_inside_tree() or canvas.has_meta(REDRAW_PENDING):
+		return
 	var tree := canvas.get_tree()
-	if not tree.process_frame.is_connected(canvas.queue_redraw):
-		tree.process_frame.connect(canvas.queue_redraw, CONNECT_ONE_SHOT)
+	# Repaint only periodically while a card is missing, not every frame
+	# during graph replay or texture upload. The open menu pumps each frame.
+	canvas.set_meta(REDRAW_PENDING, true)
+	var handle: WeakRef = weakref(canvas)
+	tree.create_timer(0.08, false).timeout.connect(func() -> void:
+		var item := handle.get_ref() as CanvasItem
+		if item == null:
+			return
+		item.remove_meta(REDRAW_PENDING)
+		if item.is_visible_in_tree():
+			pump_previews() # the in-story rail can draw without an open menu
+			item.queue_redraw())
 
 
 func _label(canvas: CanvasItem, position: Vector2, text: String, height: int, color: Color, opacity := 1.0) -> void:

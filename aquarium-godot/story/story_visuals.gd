@@ -163,6 +163,32 @@ func thumbnail_ready(picture: Dictionary) -> bool:
 	return _thumbnail_needs(picture).all(func(need: Array) -> bool: return cache().has(need[0]) or cache().failed(need[0]))
 
 
+enum ThumbnailState { READY, PENDING, UNAVAILABLE }
+
+
+func thumbnail_state(picture: Dictionary) -> ThumbnailState:
+	var required := _thumbnail_needs(picture)
+	var assets := cache()
+	var ready_assets := false
+	for need: Array in required:
+		if assets.has(need[0]):
+			ready_assets = true
+		elif not assets.failed(need[0]):
+			return ThumbnailState.PENDING
+	if ready_assets:
+		return ThumbnailState.READY
+	# Native movies and packed mod textures have their own reader. Do not
+	# hide those pictures just because a separate atlas could not be read.
+	for layer: Dictionary in picture.layers.values():
+		if layer.kind == "movie" or layer.get("packed_texture", false):
+			return ThumbnailState.READY
+	# A deliberately empty/black story picture needs no textures. An
+	# unresolved background or entirely failed texture set is different.
+	if not required.is_empty() or picture.background != null:
+		return ThumbnailState.UNAVAILABLE
+	return ThumbnailState.READY
+
+
 func request_thumbnail(picture: Dictionary, priority := 1) -> void:
 	for need: Array in _thumbnail_needs(picture):
 		cache().request(need[0], need[1], priority)
@@ -220,7 +246,7 @@ func draw_picture(canvas: CanvasItem, picture: Dictionary, destination: Rect2, o
 			_draw_visual(canvas, layer.row, Vector2.ZERO, scale, offset, alpha, warm, zoom, 0.0, warm)
 			continue
 		if layer.kind == "movie":
-			_draw_movie(canvas, id, layer, full, offset, alpha, scale)
+			_draw_movie(canvas, id, layer, full, offset, alpha, scale, thumbnail)
 			continue
 		if layer.kind == "object":
 			if not layer.mask: # a mask is drawn by nobody: the plane view shows its plane through it
@@ -302,12 +328,16 @@ func mask_of(plane: Dictionary, canvas: CanvasItem) -> Dictionary:
 ## A movie object: placed on the screen, not in the camera's world. NMV rows are stored bottom-up, so
 ## the transform turns the picture over; a render scale of 200 shows the file at twice its size.
 func _draw_movie(canvas: CanvasItem, slot: int, layer: Dictionary, full: Transform2D, offset: Vector2, alpha: float,
-		scale: Vector2) -> void:
-	if layer.get("full", false):
+		scale: Vector2, thumbnail := false) -> void:
+	if thumbnail and alpha <= 0.0:
+		return
+	var texture := _movies.texture(canvas, layer, slot, thumbnail)
+	# A full-screen clip owns its fill only when it can actually paint the still.
+	# During thumbnail decoding keep the underlying scene instead of a white card.
+	if layer.get("full", false) and (not thumbnail or texture != null):
 		var tint: Array = layer.color
 		canvas.draw_set_transform_matrix(full)
 		canvas.draw_rect(Rect2(Vector2.ZERO, SCREEN), Color8(tint[0], tint[1], tint[2], 255))
-	var texture := _movies.texture(canvas, layer, slot)
 	if texture == null:
 		return
 	canvas.draw_set_transform_matrix(full * Transform2D(deg_to_rad(layer.angle), scale, 0.0, offset))

@@ -3,6 +3,7 @@ extends RefCounted
 ## voices and sounds, and the glyphs of their text.
 
 const Runner := preload("res://story/story_runner.gd")
+const ImageSource := preload("res://presentation/image_source.gd")
 const Visuals := preload("res://story/story_visuals.gd")
 const NarrationGlyphs := preload("res://story/narration_glyphs.gd")
 const Limits := preload("res://presentation/resource_limits.gd")
@@ -19,6 +20,8 @@ var _sounds: Array = [] # still to load, nearest first
 var _texts: Array = [] # [text, ink] still to rasterize, nearest first
 var _due: Array = [] # [text, ink] being waited for
 var _required: Dictionary[String, Callable] = {} # deduplicated asset plan for the active turn
+var _turn_expressions := {}
+var _playing_expressions := {} # held until the next line is presented
 var _preparing := false
 var _pinned_cache_id := 0
 
@@ -45,19 +48,26 @@ func update(runner: Runner, rush: bool) -> void:
 func request(pictures: Array, priority := 0) -> Array:
 	var keys: Array = []
 	for picture: Dictionary in pictures:
-		keys.append_array(_visuals.request(picture, priority))
+		for need: Array in _needs(picture):
+			Visuals.cache().request(need[0], need[1], priority)
+			keys.append(need[0])
 	return keys
 
 
 ## The requested turn owns its assets until it can be presented. An optional
 ## lookahead pass must not evict them or repeatedly derive the same picture plan.
-func prepare_turn(pictures: Array, text: String, ink: Color) -> void:
+func prepare_turn(pictures: Array, text: String, ink: Color, portrait := "") -> void:
 	var former := _required.keys()
 	_required.clear()
+	_turn_expressions = {}
+	if not portrait.is_empty():
+		pictures = pictures + [_portrait_plan(portrait)]
 	for picture: Dictionary in pictures:
-		for need: Array in _visuals.needs(picture):
+		for need: Array in _needs(picture):
 			if not _required.has(need[0]):
 				_required[need[0]] = need[1]
+			if picture.get("expression_assets", false):
+				_turn_expressions[need[0]] = true
 	var cache := Visuals.cache()
 	for key: String in former:
 		if not _required.has(key):
@@ -76,6 +86,8 @@ func turn_ready() -> bool:
 
 
 func finish_turn() -> void:
+	_playing_expressions = _turn_expressions
+	_turn_expressions = {}
 	_preparing = false
 	_required.clear()
 	_due.clear()
@@ -84,7 +96,7 @@ func finish_turn() -> void:
 
 func _pin_required() -> void:
 	var cache := Visuals.cache()
-	cache.pin(_pinned + _required.keys())
+	cache.pin(_pinned + _required.keys() + _playing_expressions.keys())
 	_pinned_cache_id = cache.get_instance_id()
 
 
@@ -133,10 +145,12 @@ func _read_one() -> void:
 			wanted.append_array(_read[index])
 		for key: String in wanted:
 			cache.texture(key)
-		cache.keep_only(wanted + _required.keys())
+		cache.keep_only(wanted + _required.keys() + _playing_expressions.keys())
 		_pin_required()
 		return
-	var keys := request(entry.pictures, entry.distance)
+	var portrait := str(entry.node.get("portrait", ""))
+	var pictures: Array = entry.pictures if portrait.is_empty() else entry.pictures + [_portrait_plan(portrait)]
+	var keys := request(pictures, entry.distance)
 	_read.append(keys)
 	if entry.distance <= Limits.pinned_lines(cache.budget):
 		_pinned.append_array(keys)
@@ -145,3 +159,17 @@ func _read_one() -> void:
 	_sounds.append({"voice": node.get("voice", ""), "cues": entry.cues, "after": node.get("after", [])})
 	if node.type == "line":
 		_texts.append([node.text, _ink.call(node.get("character", -1))])
+
+
+func _needs(picture: Dictionary) -> Array:
+	var needs := _visuals.needs(picture)
+	var portrait: String = picture.get("dialogue_portrait", "")
+	if not portrait.is_empty() and portrait == portrait.get_file() and portrait.ends_with(".png"):
+		var path := "face/b" + portrait
+		if ImageSource.has(path):
+			needs.append([path, ImageSource.image.bind(path)])
+	return needs
+
+
+static func _portrait_plan(portrait: String) -> Dictionary:
+	return {"background": null, "layers": {}, "expression_assets": true, "dialogue_portrait": portrait}

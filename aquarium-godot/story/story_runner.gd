@@ -251,15 +251,28 @@ static func _latest_answer(id: String, choices: Array) -> int:
 ## Cue by cue, and all at once as well: cues that do not wait for each other show a change from the
 ## screen they started on, not from the one the cue before would have left.
 static func _collect(model: Stage, cues: Array, pictures: Array) -> void:
+	var observe := Callable()
+	if cues.any(func(cue: Dictionary) -> bool: return cue.c == "expression"):
+		observe = func(stands: Dictionary, portrait: String) -> void:
+			# Before complete() a timed change is queued; after it the blend has landed.
+			pictures.append({"background": null, "layers": {}, "stands": stands,
+				"expression_assets": true, "dialogue_portrait": portrait})
+		model.observe_expressions(observe)
 	if cues.size() > 1:
 		var together := Stage.new()
+		if observe.is_valid():
+			together.observe_expressions(observe)
 		together.restore(model.state())
 		together.play(cues)
 		pictures.append(together.picture())
+		if observe.is_valid() and cues.any(func(cue: Dictionary) -> bool: return cue.c == "expression" and cue.at > 0):
+			together.complete()
 	for cue: Dictionary in cues:
 		model.play([cue])
 		pictures.append(model.picture())
 		model.complete()
+	if observe.is_valid():
+		model.observe_expressions(Callable())
 
 
 ## Answers the menu. {} when there is none or no such option.
@@ -431,7 +444,7 @@ static func language_of(saved: Dictionary, fallback: String) -> String:
 
 
 ## Rebuilds the position a save describes, without playing anything. False leaves this runner as it was.
-func restore(saved: Dictionary) -> bool:
+func restore(saved: Dictionary, retain_backlog := true) -> bool:
 	if not Campaigns.restore_error(saved).is_empty():
 		return false
 	var data := _normalized(saved)
@@ -441,7 +454,7 @@ func restore(saved: Dictionary) -> bool:
 	# The scenes before only feed the backlog: if one can no longer be replayed, the save still opens.
 	var screen := Stage.new().state()
 	for past: Dictionary in data.history:
-		if not rebuilt._replay(past.scene, screen, past.choices, ""):
+		if not rebuilt._replay(past.scene, screen, past.choices, "", retain_backlog):
 			if saved.has("campaign"):
 				return false
 			rebuilt.lines.clear()
@@ -451,7 +464,7 @@ func restore(saved: Dictionary) -> bool:
 		screen = rebuilt.picture()
 	rebuilt._history = data.history
 	var beat := Progress.localized_beat(data.beat, str(saved.get("language", "")), language)
-	if not rebuilt._replay(data.scene, data.entry, data.choices, beat):
+	if not rebuilt._replay(data.scene, data.entry, data.choices, beat, retain_backlog):
 		return false
 	# A campaign's authored state is derived by replay, not blindly trusted
 	# from disk. An inconsistent snapshot cannot partially replace a live run.
@@ -472,7 +485,7 @@ func restore(saved: Dictionary) -> bool:
 
 ## Walks a scene from its start along the saved options until the line or menu `target`,
 ## or to its way out when `target` is empty.
-func _replay(name: String, entry: Dictionary, choices: Array, target: String) -> bool:
+func _replay(name: String, entry: Dictionary, choices: Array, target: String, retain_backlog := true) -> bool:
 	var scene: Dictionary = _load.call(language, name)
 	if not scene.get("ok", false):
 		return false
@@ -502,10 +515,20 @@ func _replay(name: String, entry: Dictionary, choices: Array, target: String) ->
 				index = _branch_edge(node, _choices, _history)
 			"line":
 				_apply(_model, node.after)
-				var line := _line(node, _model.state(), _mark(name, index, entry, _choices, _history, _flags))
-				line["menus"] = pending
-				pending = []
-				lines.append(line)
+				if retain_backlog or arrived:
+					var line := _line(node, _model.state(), _mark(name, index, entry, _choices, _history, _flags))
+					line["menus"] = pending
+					pending = []
+					if not retain_backlog:
+						lines.clear()
+					lines.append(line)
+				else:
+					# A choice card retains the preceding line's identity, without
+					# retaining a copy of that line's picture and navigation marks.
+					if lines.is_empty():
+						lines.append(node)
+					else:
+						lines[0] = node
 				if arrived:
 					_node = index
 					return true
@@ -518,8 +541,9 @@ func _replay(name: String, entry: Dictionary, choices: Array, target: String) ->
 				if taken >= choices.size() or choices[taken].id != node.id \
 						or choices[taken].option >= node.options.size():
 					return false
-				pending.append(_record(node, choices[taken].option, _model.state(),
-					_mark(name, index, entry, _choices, _history, _flags)))
+				if retain_backlog:
+					pending.append(_record(node, choices[taken].option, _model.state(),
+						_mark(name, index, entry, _choices, _history, _flags)))
 				index = node.options[choices[taken].option].next
 				_choices = _choices + [choices[taken]]
 				taken += 1
@@ -618,7 +642,7 @@ static func is_described(save_language: String, saved: Dictionary) -> bool:
 
 
 ## The line a save shows (its text and screen), or {} when it cannot be resolved. IDs are the same in
-## every language, so "" takes whichever can be read.
+## each source graph, so an empty request prefers the saved language over the UI language.
 static func describe(save_language: String, saved: Dictionary) -> Dictionary:
 	if saved.is_empty() or not Campaigns.restore_error(saved).is_empty():
 		return {}
@@ -635,11 +659,11 @@ static func describe(save_language: String, saved: Dictionary) -> Dictionary:
 	if Library.described.has(key):
 		return Library.described[key]
 	var options := [save_language] if not save_language.is_empty() else ["en", "jp"]
-	if saved.get("mod_text_source") == "jp":
+	if save_language.is_empty() and (saved.get("language") in ["en", "jp"] or saved.get("mod_text_source") == "jp"):
 		options = [language_of(saved, "jp")]
 	for candidate: String in options:
 		var runner: RefCounted = (load("res://story/story_runner.gd") as GDScript).new(candidate)
-		if runner.restore(saved):
+		if runner.restore(saved, false):
 			var line := card_of(runner)
 			if not line.is_empty():
 				Library.described[key] = line

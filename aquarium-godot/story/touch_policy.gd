@@ -13,9 +13,10 @@ var point := Vector2.ZERO
 var since := 0
 var tap := false
 var released_tap := false
+var _hold_dragged := false
 
 
-func feed(event: InputEvent, logical: Vector2, now: int) -> bool:
+func feed(event: InputEvent, logical: Vector2, now: int, hold_tap_ms := 0) -> bool:
 	var captured := reserved
 	released_tap = false
 	if event is InputEventScreenTouch:
@@ -24,7 +25,10 @@ func feed(event: InputEvent, logical: Vector2, now: int) -> bool:
 			if contacts.size() > 1:
 				finger = -1
 		else:
-			released_tap = tap and finger == event.index and not event.canceled \
+			# A reserved hold can become a tap only before its visual onset.
+			# Completion and interruption both clear the owning finger.
+			var short_hold := reserved and not _hold_dragged and now - since < hold_tap_ms
+			released_tap = (tap or short_hold) and finger == event.index and not event.canceled \
 				and now - since <= TAP_MS and start.distance_to(logical) <= SLOP
 			contacts.erase(event.index)
 			if finger == event.index:
@@ -34,6 +38,8 @@ func feed(event: InputEvent, logical: Vector2, now: int) -> bool:
 				tap = false
 				rail = 0
 	elif event is InputEventScreenDrag and finger == event.index:
+		if reserved and not start.is_equal_approx(logical):
+			_hold_dragged = true
 		point = logical
 		if start.distance_to(point) > SLOP:
 			finger = -1
@@ -47,6 +53,7 @@ func begin(index: int, logical: Vector2, now: int, target_rail := 0) -> void:
 	start = logical
 	point = logical
 	since = now
+	_hold_dragged = false
 	rail = target_rail
 	tap = rail == 0
 	reserved = not tap

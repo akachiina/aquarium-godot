@@ -33,6 +33,7 @@ const StorySaves := preload("res://story/story_saves.gd")
 const Progress := preload("res://story/story_progress.gd")
 const SaveMenu := preload("res://story/story_save_menu.gd")
 const SaveCards := preload("res://story/story_save_cards.gd")
+const SavePreviewWarmup := preload("res://story/save_preview_warmup.gd")
 const UiFont := preload("res://presentation/ui_font.gd")
 const ExtraScreen := preload("res://extra/extra_screen.gd")
 const StoryVisuals := preload("res://story/story_visuals.gd")
@@ -89,9 +90,14 @@ var _cursor_atlas: SpritePages
 var _cursor_idle := CursorIdle.new()
 var _pointer_modality := PointerModality.new(OS.has_feature("mobile"))
 var _save_menu: SaveMenu
+var _checking_load_slot := false
+var _save_menu_generation := 0
 var _cached_save_menu: SaveMenu
 var _cached_save_language := ""
 var _menu_visuals: StoryVisuals
+var _save_preview_warmup := SavePreviewWarmup.new()
+var _save_preview_idle_since := -1
+var _save_preview_next_story_tick := 0
 var _overlay_had_input := false
 var _overlay_had_unhandled_input := false
 var _last_fullscreen := 177 # what "switch display mode" goes back to
@@ -314,18 +320,12 @@ func _draw_once(screen: Control) -> void:
 	remove_child(screen)
 
 
-## What is likely to come next: the first pictures of the story (when it has not just been left), then
-## the cards of saves that have none.
+## The first pictures of the story (when it has not just been left).
 func _prepare_ahead(language: String, opening: bool) -> void:
 	_preparation.cancel("lang:")
 	if opening:
 		_preparation.add(Preparation.Tier.SOON, "lang:opening", Library.read.bind(language, Library.FIRST_SCENE),
 			_prepare_opening.bind(language))
-	for slot in range(1, StorySaves.TOTAL_SLOTS + 1):
-		var snapshot: Dictionary = _saves.stored(slot).get("snapshot", {})
-		var script_language := Runner.language_of(snapshot, language)
-		if not snapshot.is_empty() and _saves.cards.get_card(snapshot, script_language).is_empty():
-			_saves.cards.request(snapshot, script_language)
 
 
 func _prepare_opening(opening: Dictionary, language: String) -> void:
@@ -1136,6 +1136,7 @@ func _connect_save_menu(menu: SaveMenu) -> void:
 
 
 func _close_save_menu() -> void:
+	_save_menu_generation += 1
 	_save_menu.hide()
 	remove_child(_save_menu)
 	_save_menu = null
@@ -1150,16 +1151,57 @@ func _close_save_menu() -> void:
 
 
 func _overlay_slot_action(slot: int, save: bool) -> void:
-	var entry := _saves.peek(slot)
-	if entry.has("reason"):
-		_mod_message(_save_menu, ModUiLocale.save_error(entry.reason))
+	if _checking_load_slot:
 		return
-	if save and _save_menu.can_save and not entry.get("locked", false):
-		_save_menu.confirm_slot(true, func():
-			_write_slot(slot, _config_parent)
-			_save_menu.queue_redraw())
-	elif not save and entry.has("snapshot"):
-		_save_menu.confirm_slot(false, _load_overlay_slot.bind(entry.snapshot, slot))
+	var menu := _save_menu
+	var entry := _saves.display_source(slot)
+	var snapshot: Dictionary = entry.get("snapshot", {})
+	var problem := Campaigns.restore_error(snapshot)
+	if not problem.is_empty():
+		_mod_message(menu, ModUiLocale.save_error(problem))
+		return
+	if save and (not menu.can_save or _saves.catalog_write_protected(slot)):
+		return
+	if not entry.has("snapshot"):
+		if save:
+			_confirm_overlay_write(menu, slot)
+		return
+	var language := Runner.language_of(snapshot, str(_settings.value("ui_language")))
+	var key := _saves.cards.lookup_key(snapshot, language)
+	if Runner.opening_scene_of(snapshot).is_empty() and _saves.cards.get_card(snapshot, language, key).is_empty():
+		var generation := _save_menu_generation
+		_checking_load_slot = true
+		_saves.cards.prioritize(snapshot, language, key)
+		while _save_menu == menu and _save_menu_generation == generation \
+				and is_same(snapshot, _saves.display_source(slot).get("snapshot")) and _saves.cards.pending(key):
+			_saves.cards.pump_frame()
+			await get_tree().process_frame
+		_checking_load_slot = false
+		if _save_menu != menu or _save_menu_generation != generation \
+				or not is_same(snapshot, _saves.display_source(slot).get("snapshot")):
+			return
+		if _saves.cards.get_card(snapshot, language, key).is_empty():
+			_report_unavailable_slot(save)
+			return
+	if save:
+		_confirm_overlay_write(menu, slot)
+	else:
+		menu.confirm_slot(false, _load_overlay_slot.bind(snapshot, slot))
+
+
+func _confirm_overlay_write(menu: SaveMenu, slot: int) -> void:
+	menu.confirm_slot(true, func():
+		_write_slot(slot, _config_parent)
+		menu.queue_redraw())
+
+
+func _report_unavailable_slot(save: bool) -> void:
+	if save:
+		_notice().present_key("MSG_SAVE_FAILED", [], true)
+		return
+	var message := "このセーブデータを読み込めませんでした。データは変更されていません。" \
+		if _settings.value("ui_language") == "jp" else "This save could not be loaded. Its data was not changed."
+	_notice().present(ModUiLocale.text("save.load_unavailable", message), true)
 
 
 func _load_overlay_slot(snapshot: Dictionary, slot := 0) -> void:
@@ -1589,10 +1631,53 @@ func _process(_delta: float) -> void:
 	# Follow wall time, not the narrative's fast-forward clock. Sampling the
 	# existing pointer also covers motion routed to an embedded modal window.
 	_update_game_cursor(get_local_mouse_position(), get_window().has_focus(), Time.get_ticks_usec())
+	if _saves != null:
+		_pump_save_preview_warmup()
 	# At the title and in the menus nothing else drives what was prepared ahead.
 	if _screen != null and _screen.scene_file_path != StoryScreen.resource_path:
-		_saves.cards.pump()
+		_saves.cards.pump_frame()
 		StoryVisuals.cache().pump_frame(2000)
+
+
+func _pump_save_preview_warmup() -> void:
+	if not is_instance_valid(_cached_save_menu):
+		return
+	if _screen != null and _screen.scene_file_path == StoryScreen.resource_path:
+		if is_instance_valid(_save_menu) or not _screen.save_preview_idle():
+			_save_preview_idle_since = -1
+			_save_preview_warmup.reset(_saves)
+			return
+		var now := Time.get_ticks_msec()
+		if _save_preview_idle_since < 0:
+			_save_preview_idle_since = now
+		elif now - _save_preview_idle_since >= 1200 and now >= _save_preview_next_story_tick:
+			_save_preview_next_story_tick = now + 32
+			# Main processes before the story. Verify the pause again after
+			# the frame's story work, rather than stealing its cache pump.
+			_warm_save_preview_after_story.call_deferred(_screen)
+		return
+	_save_preview_idle_since = -1
+	if _screen == null or (not _is_title(_screen) and _screen.scene_file_path != ConfigScreen.resource_path):
+		_save_preview_warmup.reset(_saves)
+		return
+	if not is_instance_valid(_save_menu): # A real grid promotes its own requests.
+		_warm_save_preview_page(Time.get_ticks_msec())
+
+
+func _warm_save_preview_after_story(story: Control) -> void:
+	if _screen != story or not is_instance_valid(_cached_save_menu) or is_instance_valid(_save_menu) \
+			or not story.save_preview_idle():
+		_save_preview_idle_since = -1
+		_save_preview_warmup.reset(_saves)
+		return
+	_warm_save_preview_page(Time.get_ticks_msec())
+	_saves.cards.pump_frame(false) # defer the derived catalogue write to non-story UI
+	StoryVisuals.cache().pump_frame(500)
+
+
+func _warm_save_preview_page(now: int) -> void:
+	_save_preview_warmup.prepare(_saves, _cached_save_language, _cached_save_menu.current_page())
+	_save_preview_warmup.pump(_saves, _menu_visuals, now)
 
 
 ## "Autosave when exiting the game": not when it closes through Suspend, whose own save is the one that counts.

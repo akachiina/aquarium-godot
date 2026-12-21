@@ -32,13 +32,13 @@ func setup(root: String) -> void:
 
 ## The texture holding what `layer` shows at its age, or null while there is none (the caller then
 ## draws nothing). NMV textures hold the rows bottom-up: draw them with a negative height.
-func texture(canvas: Node, layer: Dictionary, slot := 0) -> Texture2D:
+func texture(canvas: Node, layer: Dictionary, slot := 0, thumbnail := false) -> Texture2D:
 	var old: Dictionary = _snapshots.get(canvas.get_instance_id(), {})
 	if old.has(slot):
 		return old[slot]
 	var name: String = layer.name
 	if layer.media == "theora":
-		return _native_texture(canvas, layer, slot)
+		return _native_poster(layer) if thumbnail else _native_texture(canvas, layer, slot)
 	if _failed.has(name):
 		return null
 	var age := float(layer.get("age", 0.0))
@@ -46,16 +46,18 @@ func texture(canvas: Node, layer: Dictionary, slot := 0) -> Texture2D:
 	# file, or a fresh object in a reused slot, must not inherit each other's playback position.
 	var key := name if layer.media == "nmv" else "%d:%d:%s" % [canvas.get_instance_id(), slot, name]
 	var view: Variant = _views.get(key)
-	if view != null and layer.media != "nmv" and age < float(view.age):
+	if view != null and layer.media != "nmv" and (age < float(view.age) or \
+			(thumbnail and not is_equal_approx(age, float(view.age)))):
 		_close(key)
 		view = null
 	if view == null:
-		view = _open(canvas, layer)
+		view = _open(canvas, layer, thumbnail)
 		if view == null:
 			_failed[name] = true
 			return null
 		if layer.media != "nmv":
 			view.canvas = canvas.get_instance_id()
+			view.thumbnail = thumbnail
 			view.slot = slot
 			view.name = name
 		_views[key] = view
@@ -80,7 +82,15 @@ func texture(canvas: Node, layer: Dictionary, slot := 0) -> Texture2D:
 					(view.texture as ImageTexture).update(image)
 				view.frame = wanted
 		return view.texture
-	return _display_video(view, name)
+	if not thumbnail:
+		return _display_video(view, name)
+	if view.get("preview") == null and _display_video(view, name) != null:
+		var image: Image = view.player.snapshot()
+		if image != null and not image.is_empty():
+			view.preview = ImageTexture.create_from_image(image)
+			view.player.queue_free()
+			view.player = null
+	return view.get("preview")
 
 
 func _display_video(view: Dictionary, name: String) -> Texture2D:
@@ -151,7 +161,9 @@ func prune(canvas: Node = null, layers: Dictionary = {}) -> void:
 			if layer.get("media") == "theora" and float(layer.get("age", 0.0)) >= float(layer.frames):
 				_close(key)
 				continue
-		if now - int(view.used) > KEEP_FRAMES:
+		# A settled card draws only on invalidation. Other canvases can keep
+		# rendering while this card waits for its frame or holds the still.
+		if not view.get("thumbnail", false) and now - int(view.used) > KEEP_FRAMES:
 			_close(key)
 
 
@@ -231,7 +243,7 @@ func _native_frame(player: VideoStreamPlayer) -> Texture2D:
 	return frame if frame != null and frame.get_width() > 0 and frame.get_height() > 0 else null
 
 
-func _open(canvas: Node, layer: Dictionary) -> Variant:
+func _open(canvas: Node, layer: Dictionary, thumbnail := false) -> Variant:
 	var path := _root.path_join("movie").path_join(str(layer.name))
 	if layer.media == "nmv":
 		var reader := NmvReader.new()
@@ -241,7 +253,7 @@ func _open(canvas: Node, layer: Dictionary) -> Variant:
 		return {"reader": reader, "texture": null, "frame": -1, "used": 0}
 	var player := MoviePlayer.new()
 	player.loop = false
-	player.muted = not layer.get("full", false) or layer.get("age", 0.0) >= layer.frames
+	player.muted = thumbnail or not layer.get("full", false) or layer.get("age", 0.0) >= layer.frames
 	player.volume_percent = float(layer.get("volume", 100))
 	player.offscreen = true
 	if not FileAccess.file_exists(path) or not player.prepare(path):
@@ -255,7 +267,13 @@ func _open(canvas: Node, layer: Dictionary) -> Variant:
 	canvas.add_child.call_deferred(player) # a draw pass cannot change the tree
 	var late_ms := int(float(layer.get("age", 0.0)) * 1000.0 / 60.0)
 	var end_ms := int(layer.frames * 1000.0 / 60.0)
-	if player.muted and late_ms > 100 and late_ms > end_ms - TERMINAL_PREROLL_MS:
+	if thumbnail:
+		# Start with enough preceding pictures to reconstruct the saved clock time. The
+		# static PictureBox receives a redraw as soon as this muted still is available.
+		player.prepare_tail(maxi(0, mini(late_ms, end_ms) - TERMINAL_PREROLL_MS), late_ms, late_ms >= end_ms)
+		if canvas is CanvasItem:
+			player.recovered_frame_ready.connect((canvas as CanvasItem).queue_redraw, CONNECT_ONE_SHOT)
+	elif player.muted and late_ms > 100 and late_ms > end_ms - TERMINAL_PREROLL_MS:
 		player.prepare_tail(maxi(0, end_ms - TERMINAL_PREROLL_MS), late_ms, late_ms >= end_ms)
 		if canvas is CanvasItem:
 			player.recovered_frame_ready.connect((canvas as CanvasItem).queue_redraw, CONNECT_ONE_SHOT)

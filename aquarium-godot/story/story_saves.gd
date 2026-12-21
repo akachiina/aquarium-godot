@@ -112,6 +112,12 @@ func stored(slot: int) -> Dictionary:
 	return _slots.get(slot, {}).duplicate(true)
 
 
+## Shallow entry for the internal thumbnail renderer, which must not mutate
+## its snapshot. A worker receives its own copy when the card is requested.
+func display_source(slot: int) -> Dictionary:
+	return _slots.get(slot, {}).duplicate()
+
+
 ## Display projection, without snapshot copies, story replay or file writes.
 func slot_summary(slot: int) -> Dictionary:
 	var entry: Dictionary = _slots.get(slot, {})
@@ -141,6 +147,11 @@ func campaign_slots() -> Array[Dictionary]:
 	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return a.saved_at > b.saved_at if a.saved_at != b.saved_at else a.slot < b.slot)
 	return result
+
+
+## Cheap structural check before a manual write; write() still validates replay.
+func catalog_write_protected(slot: int) -> bool:
+	return _unreadable or slot < 1 or slot > SLOT_COUNT or bool(_slots.get(slot, {}).get("locked", false))
 
 
 ## Known slot protection for the panel, without replaying a snapshot during drawing.
