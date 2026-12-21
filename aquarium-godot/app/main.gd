@@ -3,6 +3,7 @@ extends Control
 const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const Campaigns := preload("res://mods/mod_campaigns.gd")
 const ModUiLocale := preload("res://presentation/ui_locale.gd")
+const ModTitleShell := preload("res://mods/ui/mod_title_shell.gd")
 const ModRuntime := preload("res://mods/mod_runtime.gd")
 const ModLocalePicker := preload("res://mods/ui/mod_locale_picker.gd")
 const ModSettingsShell := preload("res://mods/ui/mod_settings_shell.gd")
@@ -310,10 +311,19 @@ func _prepare_opening(opening: Dictionary, language: String) -> void:
 		_menu_visuals.request(picture)
 
 
+func _is_title(screen: Control) -> bool:
+	return is_instance_valid(screen) and (screen is ModTitleShell or screen.scene_file_path == TitleScreen.resource_path)
+
+
 func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	_progress.flush()
-	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path and entry_mode == "default":
+	if _screen != null and _is_title(_screen) and entry_mode == "default":
 		_screen.set_config_overlay(false)
+		return
+	var custom := _make_mod_title(entry_mode)
+	if custom != null:
+		_show(custom)
+		_finish_title_entry()
 		return
 	var screen := TitleScreen.instantiate()
 	screen.entry_mode = entry_mode
@@ -341,6 +351,12 @@ func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	screen.bonus_requested.connect(_extra)
 	screen.bonus_voice_requested.connect(_bonus_voice)
 	_show(screen)
+	if _mods != null and _mods.surfaces.has_slot_content("title/overlay"):
+		_mount_native_title_slot(screen)
+	_finish_title_entry()
+
+
+func _finish_title_entry() -> void:
 	if _mods != null and _mods_boot_ok:
 		_mods.mark_boot_ready()
 	var language := str(_settings.value("ui_language"))
@@ -349,6 +365,91 @@ func _title(entry_mode := "default", publisher_voice := {}) -> void:
 	_prepare_ahead(language, not _story_shown)
 	_story_shown = false
 	Assets.prefetch(ExtraScreen.pictures(GAME_ROOT, language))
+
+
+func _make_mod_title(entry_mode: String) -> Control:
+	if _mods == null or not _mods.surfaces.has_replacement("title"):
+		return null
+	var shell := ModTitleShell.new()
+	shell.name = "ModTitle"
+	shell.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shell._notice = func(message: String) -> void: _notice().present(message, true)
+	shell.recovery_requested.connect(func() -> void:
+		if not is_instance_valid(_save_menu) and _screen == shell:
+			_mods.set_title_button_visible(true)
+			_open_mod_menu())
+	var scope: WeakRef = weakref(shell)
+	var shortcuts := []
+	for row: Dictionary in _mods.title_actions():
+		shortcuts.append({"id": row.id, "caption": row.caption, "action": "title.shortcut:" + str(row.id)})
+	var context := _mods.surfaces.context_for("title", {
+		"data": {"cleared": _progress.system_flag(Progress.CLEAR_FLAG) == 1, "shortcuts": shortcuts,
+			"mods_button_visible": _mods.title_button_visible(), "entry_mode": entry_mode},
+		"actions": {"available": _mod_title_available.bind(scope), "invoke": _mod_title_invoke.bind(scope)},
+	})
+	var actions: Dictionary = context.actions.duplicate()
+	context["mount_slot"] = func(target: String, parent: Control) -> int:
+		var live := scope.get_ref() as Control
+		if live == null or parent == null or (parent.is_inside_tree() and not live.is_ancestor_of(parent)):
+			return 0
+		return _mods.surfaces.mount_child("title", target, parent, {"actions": actions})
+	var view := _mods.surfaces.make_replacement("title", context)
+	if view == null:
+		shell.free()
+		return null
+	shell.add_child(view)
+	view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	return shell
+
+
+func _mount_native_title_slot(screen: Control) -> void:
+	var overlay := Control.new()
+	overlay.name = "ModTitleOverlay"
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	screen.add_child(overlay)
+	screen.move_child(overlay, screen.get_node("Curtain").get_index())
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	screen._mod_overlay = overlay
+	var scope: WeakRef = weakref(screen)
+	_mods.surfaces.mount("title/overlay", overlay, {"actions": {
+		"available": _mod_title_available.bind(scope), "invoke": _mod_title_invoke.bind(scope)}})
+
+
+func _mod_title_available(action: String, scope: WeakRef) -> bool:
+	var screen := scope.get_ref() as Control
+	if screen == null or _screen != screen or _shutting_down or is_instance_valid(_save_menu) \
+			or has_node("ModMenuTransition"):
+		return false
+	if not screen is ModTitleShell:
+		return screen._mod_action_available(action)
+	if not screen.actions_available():
+		return false
+	match action:
+		"title.extra": return _progress.system_flag(Progress.CLEAR_FLAG) == 1
+		"title.mods": return _mods.title_button_visible()
+		"title.start", "title.continue", "title.config", "title.bonus", "title.exit": return true
+	if action.begins_with("title.shortcut:"):
+		return _mods.title_actions().any(func(row: Dictionary) -> bool: return row.id == action.trim_prefix("title.shortcut:"))
+	return false
+
+
+func _mod_title_invoke(action: String, scope: WeakRef) -> bool:
+	if not _mod_title_available(action, scope):
+		return false
+	if not _screen is ModTitleShell:
+		return _screen._invoke_mod_action(action)
+	match action:
+		"title.start": _choose_opening(Library.FIRST_SCENE, false)
+		"title.extra": _choose_opening(Library.EXTRA_SCENE, false)
+		"title.continue": _continue_story()
+		"title.config": _config()
+		"title.bonus":
+			_bonus_voice()
+			_extra()
+		"title.mods": _open_mod_menu()
+		"title.exit": _exit_game()
+		_: _open_title_action(action.trim_prefix("title.shortcut:"))
+	return true
 
 
 func _play_mod_ui_sound(cue: String) -> void:
@@ -360,7 +461,7 @@ func _play_mod_ui_sound(cue: String) -> void:
 
 
 func _open_mod_menu() -> void:
-	if _mods == null or not is_instance_valid(_screen) or _screen.scene_file_path != TitleScreen.resource_path:
+	if _mods == null or not is_instance_valid(_screen) or not _is_title(_screen):
 		return
 	_transition_mod_menu(_show_mod_menu)
 
@@ -402,6 +503,12 @@ func _show_mod_menu(tab := 0) -> void:
 		if not _mods.resolve_story_conflict(id, fingerprint, decision):
 			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.resolution_failed", tr("This choice could not be applied. Check the current conflicts.")))
 		_refresh_mod_menu(menu))
+	menu.surface_resolution_requested.connect(func(fingerprint: String, decision: String) -> void:
+		if _mods.resolve_surface_conflict(fingerprint, decision):
+			_refresh_mod_menu(menu)
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.surface_restart", tr("Choice saved. Restart to apply it.")))
+		else:
+			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.resolution_failed", tr("This choice could not be applied. Check the current conflicts."))))
 	menu.operation_requested.connect(func(id: String, enabled: bool) -> void:
 		if not _mods.set_story_operation_enabled(id, enabled):
 			_mod_message(menu, ModUiLocale.text("aquarium.mod_menu.operation_failed", tr("Could not change this operation.")))
@@ -480,7 +587,7 @@ func _open_mod_settings(id: String) -> void:
 
 
 func _open_title_action(id: String) -> void:
-	if _mods == null or not is_instance_valid(_screen) or _screen.scene_file_path != TitleScreen.resource_path:
+	if _mods == null or not is_instance_valid(_screen) or not _is_title(_screen):
 		return
 	_transition_mod_menu(func() -> void:
 		var contents := _mods.create_title_page(id)
@@ -598,7 +705,7 @@ func _config(speak_on_entry: bool = true, keep_footer := false, previous_wallpap
 	if _config_layout == null or _config_language != language:
 		var layout := ConfigLayout.new()
 		if not layout.load_assets(GAME_ROOT, language):
-			if speak_on_entry and _screen.scene_file_path == TitleScreen.resource_path:
+			if speak_on_entry and _is_title(_screen):
 				_screen.show_message("Could not load the original CONFIG files.")
 			else:
 				push_warning("Could not load the selected CONFIG language: " + language)
@@ -634,7 +741,7 @@ func _config(speak_on_entry: bool = true, keep_footer := false, previous_wallpap
 	add_child(screen)
 	if reuse:
 		screen.reopen(speak_on_entry, can_save, shared_bars_visible)
-	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path:
+	if _screen != null and _is_title(_screen):
 		_screen.set_config_overlay(true)
 	_screen = screen
 	_diagnostics.mark(&"config_attached")
@@ -642,6 +749,8 @@ func _config(speak_on_entry: bool = true, keep_footer := false, previous_wallpap
 
 func _create_config(language: String, speak_on_entry: bool, can_save: bool, shared_bars_visible: bool) -> Control:
 	var screen := ConfigScreen.instantiate()
+	if _mods != null:
+		screen.mod_surfaces = _mods.surfaces
 	if _mods != null and not _mods.locales.locales("ui").is_empty():
 		screen.mod_locale_factory = _make_mod_config_locale_picker
 	screen.setup(_config_layout, _assets, _settings, speak_on_entry, can_save, shared_bars_visible, _notice())
@@ -781,7 +890,7 @@ func _autosave_opening(first: String) -> void:
 
 func _show_story_error(message: String) -> void:
 	_title()
-	if _screen.scene_file_path == TitleScreen.resource_path:
+	if _is_title(_screen):
 		_screen.cancel_start()
 		_screen.show_message(message)
 
@@ -806,6 +915,7 @@ func _start_story(saved := {}, first := "", selected_language := "", opening_cro
 	screen.previous_info = info
 	if _mods != null:
 		screen.story_locale_font = _mods.locale_font(language, "story")
+		screen.mod_surfaces = _mods.surfaces
 	screen.set_notice(_notice())
 	if not screen.setup(_assets, _settings, language, _saves, ui_language):
 		screen.free()
@@ -925,7 +1035,7 @@ func _open_save_menu(save: bool, config_button := false, play_select := true) ->
 	_save_menu = menu
 	menu.can_save = _config_parent != null and _config_parent.scene_file_path == StoryScreen.resource_path
 	menu.key_defaults = _config_layout.keyboard_defaults if _config_layout != null else []
-	if _screen.scene_file_path == TitleScreen.resource_path:
+	if _is_title(_screen):
 		_screen.set_config_overlay(true)
 		# LOAD draws a full black backing here. The title movie can keep playing without being drawn.
 		_screen.hide()
@@ -978,12 +1088,14 @@ func _create_save_menu(language: String) -> SaveMenu:
 
 
 func _connect_save_menu(menu: SaveMenu) -> void:
+	if _mods != null:
+		menu.mod_surfaces = _mods.surfaces
 	menu.name = "SaveMenu"
 	menu.hide()
 	menu.standalone = true
 	menu.closed.connect(_close_save_menu)
 	menu.fade_started.connect(func() -> void:
-		if _save_menu == menu and _screen.scene_file_path == TitleScreen.resource_path:
+		if _save_menu == menu and _is_title(_screen):
 			_screen.show()) # The translucent exit fade reveals the live title.
 	menu.slot_requested.connect(_overlay_slot_action)
 	menu.lock_requested.connect(_saves.toggle_lock)
@@ -996,7 +1108,7 @@ func _close_save_menu() -> void:
 	remove_child(_save_menu)
 	_save_menu = null
 	_screen.show()
-	if _screen.scene_file_path == TitleScreen.resource_path:
+	if _is_title(_screen):
 		_screen.set_config_overlay(false)
 	else:
 		if _screen.has_method("set_save_menu_overlay"):
@@ -1070,7 +1182,7 @@ func _load(apply: Callable) -> void:
 func _save_menu_system(sequence: int) -> void:
 	match sequence:
 		2:
-			if is_instance_valid(_save_menu) and _screen.scene_file_path == TitleScreen.resource_path:
+			if is_instance_valid(_save_menu) and _is_title(_screen):
 				# The native title LOAD hands its already-active footer to CONFIG in this callback.
 				_save_menu._set_operation(-1)
 				_open_config_from_save_menu(true)
@@ -1101,7 +1213,7 @@ func _leave_save_menu_for_title() -> void:
 		_close_config()
 	if _screen.scene_file_path == StoryScreen.resource_path:
 		_fade_to_publisher()
-	elif _screen.scene_file_path != TitleScreen.resource_path:
+	elif not _is_title(_screen):
 		_title()
 
 
@@ -1240,7 +1352,7 @@ func _suspend() -> void:
 ## and its file is deleted; CONFIG's Autoload (row 189) loads the latest save instead.
 func _first_screen(publisher_skipped := false, publisher_voice := {}) -> void:
 	_title("publisher_skip" if publisher_skipped else "cold", publisher_voice)
-	if _screen == null or _screen.scene_file_path != TitleScreen.resource_path:
+	if _screen == null or not _is_title(_screen):
 		return # Leave suspend and auto-load alone when the title could not open.
 	var entry := _saves.startup_entry(int(_settings.value("option_189", 190)) == 189)
 	if entry.has("reason"):
@@ -1297,7 +1409,7 @@ func _close_config() -> void:
 	remove_child(_screen)
 	_screen = _config_parent
 	_config_parent = null
-	if _screen != null and _screen.scene_file_path == TitleScreen.resource_path:
+	if _screen != null and _is_title(_screen):
 		_screen.set_config_overlay(false)
 	elif _screen != null and _screen.scene_file_path == StoryScreen.resource_path:
 		_screen.reload_interface_language(str(_settings.value("ui_language")))
@@ -1339,6 +1451,10 @@ func _on_go_back() -> void:
 	var popup := window.get_last_exclusive_window()
 	if popup != null and popup != window and popup is AcceptDialog:
 		popup.notification(NOTIFICATION_WM_CLOSE_REQUEST)
+		return
+	if (popup == null or popup == window) and _screen is ModTitleShell and _screen.actions_available() \
+			and not has_node("PanicCover") and not has_node("ModMenuTransition"):
+		_screen.recovery_requested.emit()
 		return
 	var cancel := InputEventAction.new()
 	cancel.action = &"ui_cancel"
@@ -1420,7 +1536,7 @@ func _exit_game() -> void:
 	_stop_menu_voice()
 	var speed := roundi(clampf(float(_settings.value("option_256", 50)), 0.0, 100.0) * 32.0 / 100.0)
 	for screen: Control in [_screen, _config_parent]:
-		if is_instance_valid(screen) and screen.scene_file_path == TitleScreen.resource_path:
+		if is_instance_valid(screen) and _is_title(screen):
 			screen.prepare_for_exit()
 	var story := _story_screen()
 	if story != null:
@@ -1467,9 +1583,9 @@ func _show(screen: Control, keep_menu_voice := false) -> void:
 		_screen.queue_free()
 	_screen = screen
 	add_child(screen)
-	if screen.scene_file_path in [TitleScreen.resource_path, InstallScreen.resource_path]:
+	if _is_title(screen) or screen.scene_file_path == InstallScreen.resource_path:
 		_diagnostics.attach_surface(screen)
-		if screen.scene_file_path == TitleScreen.resource_path:
+		if _is_title(screen):
 			_diagnostics.mark(&"title_attached")
 
 
@@ -1481,9 +1597,11 @@ func _performance_sample() -> Dictionary:
 	data["ui_textures_built"] = Assets.built
 	data["preparation_workers"] = _preparation.running()
 	if is_instance_valid(_save_menu):
-		data["screen"] = "title_save_load" if _screen.scene_file_path == TitleScreen.resource_path else "config_save_load"
+		data["screen"] = "title_save_load" if _is_title(_screen) else "config_save_load"
 	elif _screen is ExtraScreen:
 		data["screen"] = "bonus"
+	elif _screen is ModTitleShell:
+		data["screen"] = "title"
 	elif is_instance_valid(_screen):
 		match _screen.scene_file_path:
 			"res://story/story_screen.tscn":

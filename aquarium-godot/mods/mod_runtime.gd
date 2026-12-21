@@ -7,9 +7,11 @@ const Composition := preload("res://mods/mod_story_composition.gd")
 const Campaigns := preload("res://mods/mod_campaigns.gd")
 const InstallerLocale := preload("res://mods/ui/mod_installer_locale.gd")
 const TitleActions := preload("res://mods/mod_title_actions.gd")
+const Surfaces := preload("res://mods/mod_surfaces.gd")
 const Settings := preload("res://config/settings.gd")
 const Api := preload("res://mods/mod_api.gd")
 
+var surfaces := Surfaces.new()
 var locales := Campaigns.Locales.new()
 var _root: String
 var _game_root: String
@@ -315,6 +317,27 @@ func notify_story(kind: String, context: Dictionary) -> void:
 	for active: Dictionary in _entries.values():
 		active.api.story_event.emit(kind, context.duplicate(true))
 
+func resolve_surface_conflict(id: String, decision: String) -> bool:
+	var conflict := surfaces.conflict(id)
+	if conflict.is_empty() or (decision not in ["", "vanilla"] and not conflict.options.has(decision)):
+		return false
+	return _set_state("surface_resolutions", id, decision if not decision.is_empty() else null)
+
+
+func _surface_conflicts(id: String) -> Array:
+	var result := []
+	var seen := {}
+	for row: Dictionary in surfaces.diagnostics(id):
+		var key: String = row.conflict
+		if key.is_empty() or seen.has(key):
+			continue
+		seen[key] = true
+		var conflict := surfaces.conflict(key)
+		conflict["next"] = _state.get_value("surface_resolutions", key, "")
+		result.append(conflict)
+	return result
+
+
 func list_packages() -> Array:
 	var found := _catalog()
 	var rows := []
@@ -324,6 +347,7 @@ func list_packages() -> Array:
 			"description": status.get("description", ""), "author": status.get("author", ""), "icon": _icon(id),
 			"load_position": _load_order.find(id) + 1, "order_reason": _ordering.get(id, {}).duplicate(true),
 			"visual_overrides": _visual_diagnostics.get(id, []).duplicate(true),
+			"surfaces": surfaces.diagnostics(id), "surface_conflicts": _surface_conflicts(id),
 			"enabled": not str(_state.get_value("enabled", id, "")).is_empty(),
 			"loaded": _entries.has(id), "has_settings": has_settings(id), "campaigns": Campaigns.entries(id) if _entries.has(id) else [], "issue": _issues.get(id, status.get("error", ""))})
 	return rows
@@ -426,6 +450,7 @@ func boot(force_safe_mode := false) -> bool:
 		_activation_failed = true
 		_rollback_boot("")
 		return false
+	surfaces.seal(_load_order, _mounted, _state)
 	_apply_interface_assets()
 	_apply_visual_overrides()
 	_rebuild_story()
@@ -575,6 +600,7 @@ func _activate(id: String, manifest: Dictionary) -> bool:
 	var api := Api.new(id, _game_root, services, _root.path_join("data"), font, _ui_sound, locales, manifest.version)
 	for provider: String in manifest.dependencies:
 		api._dependency_operations[provider] = _entries[provider].api._story_operations
+	api._surfaces = weakref(surfaces)
 	api._ui._help_settings = _ui_settings
 	api._title_slots = maxi(0, TitleActions.MAX_ACTIONS - title_actions().size())
 	var result: Variant = instance.activate(api)
@@ -604,6 +630,7 @@ func _rollback_boot(failed: String) -> void:
 		_report_issue(id, "This session's mod startup was rolled back" + suffix)
 	_entries.clear()
 	_load_order.clear()
+	surfaces = Surfaces.new()
 
 func _write_marker(id: String) -> bool:
 	# Replace atomically so a failed diagnostic write cannot erase the guard.

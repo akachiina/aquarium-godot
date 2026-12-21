@@ -4,6 +4,9 @@ extends Node2D
 ## Durations from the engine, `speed` being CONFIG's "Textbox" from 0 to 32: the window takes 32 - speed
 ## frames (FUN_0067ff70) and the text left behind by an advance 6 (32 - speed) / 16 (FUN_00681580).
 
+const ModSurfaces := preload("res://mods/mod_surfaces.gd")
+const MOD_BACKDROP := "story/dialogue_backdrop"
+const BACKDROP_RECT := Rect2(0, 720, 1920, 360)
 const Portrait := preload("res://story/story_portrait.gd")
 
 var speed := 16
@@ -16,6 +19,8 @@ var _texts: Array[Node2D] = [Node2D.new(), Node2D.new()] # the current one and t
 var _current := 0
 var _paint_box := Callable()
 var _paint_text := Callable()
+var _mod_backdrop_frame: Control
+var _mod_opacity_scale := 1.0
 
 
 func _init() -> void:
@@ -35,6 +40,39 @@ func _init() -> void:
 func setup(paint_box: Callable, paint_text: Callable) -> void:
 	_paint_box = paint_box
 	_paint_text = paint_text
+
+
+func configure_mod_backdrop(surfaces: ModSurfaces) -> void:
+	_mod_opacity_scale = surfaces.property_value(MOD_BACKDROP, "opacity_scale")
+	var view := surfaces.make_passive_replacement(MOD_BACKDROP, {"data": {"logical_rect": BACKDROP_RECT}})
+	if view == null:
+		return
+	_mod_backdrop_frame = Control.new()
+	_mod_backdrop_frame.name = "ModDialogueBackdrop"
+	_mod_backdrop_frame.clip_contents = true
+	_mod_backdrop_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_mod_backdrop_frame)
+	move_child(_mod_backdrop_frame, 0) # under the native read marker, portrait and text
+	_mod_backdrop_frame.add_child(view)
+	view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_mod_backdrop_frame.hide()
+
+
+func has_mod_backdrop() -> bool:
+	return _mod_backdrop_frame != null
+
+
+func backdrop_opacity(stock: float) -> float:
+	return stock * _mod_opacity_scale
+
+
+func refresh_mod_backdrop(scale_factor: Vector2, show_box: bool, opacity: float) -> void:
+	if _mod_backdrop_frame == null:
+		return
+	_mod_backdrop_frame.position = BACKDROP_RECT.position * scale_factor
+	_mod_backdrop_frame.size = BACKDROP_RECT.size * scale_factor
+	_mod_backdrop_frame.modulate.a = backdrop_opacity(opacity)
+	_mod_backdrop_frame.visible = show_box
 
 
 ## Whether the window should be on screen now. Instant for loads and skips; a text without a window

@@ -4,8 +4,10 @@ extends Control
 
 signal voice_requested(voice: String, character: int)
 signal jump_requested(index: int)
+signal mod_entries_changed(view: Dictionary)
 signal system_requested(index: int) ## SAVE, LOAD, CONFIG, TITLE, EXIT (0-4); BACK closes the backlog itself
 
+const ModSurfaces := preload("res://mods/mod_surfaces.gd")
 const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const Visuals := preload("res://story/story_visuals.gd")
 const Assets := preload("res://presentation/game_assets.gd")
@@ -60,6 +62,12 @@ var _scrollbar := Control.new()
 var _help := PcHelp.new()
 var _obscured := false
 
+var mod_surfaces: ModSurfaces
+var mod_action_gate := Callable()
+var _entry_view: Control
+var _entry_view_attempted := false
+var _row_padding := PADDING
+
 var _rows_clip := Control.new()
 var _rows_view := Control.new()
 var _transition: Tween
@@ -108,9 +116,12 @@ func _init() -> void:
 	_rows_view.draw.connect(_draw_entries)
 	_rows_clip.add_child(_rows_view)
 	visibility_changed.connect(func() -> void:
-		if not visible and _transition != null:
-			_transition.kill()
-			_transition = null)
+		if not visible:
+			if _transition != null:
+				_transition.kill()
+				_transition = null
+			if _entry_view != null:
+				mod_entries_changed.emit({"rows": [], "selected": -1}))
 	_bar.name = "SystemBar"
 	_bar.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(_bar)
@@ -125,6 +136,9 @@ func _init() -> void:
 func open(lines: Array[Dictionary], last: int) -> void:
 	if lines.is_empty():
 		return
+	if mod_surfaces != null:
+		_row_padding = mod_surfaces.property_value("backlog/entries", "row_padding")
+		_mount_entry_view()
 	_layout(lines.slice(0, last + 1))
 	_offset = _scroll_limit()
 	_selected = last
@@ -186,7 +200,76 @@ func _layout_transition() -> void:
 
 func _redraw() -> void:
 	queue_redraw()
-	_rows_view.queue_redraw()
+	if _entry_view != null:
+		_update_entry_view()
+	else:
+		_rows_view.queue_redraw()
+
+
+func _mount_entry_view() -> void:
+	const TARGET := "backlog/entries"
+	if _entry_view_attempted or not mod_surfaces.has_replacement(TARGET):
+		return
+	_entry_view_attempted = true
+	var context := mod_surfaces.context_for(TARGET, {
+		"view_changed": mod_entries_changed,
+		"actions": {"available": _entry_action_available, "invoke": _invoke_entry_action},
+	})
+	_entry_view = mod_surfaces.make_replacement(TARGET, context)
+	if _entry_view != null:
+		# The host still owns scrolling, hit zones and modal navigation.
+		_entry_view.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
+		_entry_view.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED
+		_rows_view.hide()
+		_rows_clip.add_child(_entry_view)
+		_entry_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+func _entry_action_available(action: String, index: int) -> bool:
+	if not is_ready_for_input() or index < 0 or index >= _entries.size() \
+			or (mod_action_gate.is_valid() and not mod_action_gate.call()):
+		return false
+	return action == "backlog.jump" or (action == "backlog.replay" and not str(_entries[index].voice).is_empty())
+
+
+func _invoke_entry_action(action: String, index: int) -> bool:
+	if not _entry_action_available(action, index):
+		return false
+	if action == "backlog.jump":
+		jump_requested.emit(index)
+	else:
+		voice_requested.emit(_entries[index].voice, _entries[index].character)
+	return true
+
+
+func _update_entry_view() -> void:
+	if not visible or not mod_entries_changed.has_connections():
+		return
+	# Find the first visible row without copying or walking thousands of old lines.
+	var first := 0
+	var end := _entries.size()
+	while first < end:
+		var middle := (first + end) >> 1
+		var row := _entries[middle]
+		if row.top + row.height <= _offset:
+			first = middle + 1
+		else:
+			end = middle
+	var rows := []
+	var scale_factor := size / SCREEN
+	for index in range(first, _entries.size()):
+		var row := _entries[index]
+		var y: float = row.top - _offset
+		if y >= LIST_BOTTOM:
+			break
+		rows.append({"index": index, "rect": Rect2(0, y, SCREEN.x - SCROLL_WIDTH, row.height),
+			"text_rect": Rect2(TEXT_PANEL_X, y, TEXT_PANEL_WIDTH, row.height),
+			"voice_rect": Rect2(VOICE_PANEL_X, y, VOICE_PANEL_WIDTH, row.height),
+			"has_voice": not str(row.voice).is_empty(), "portrait": str(row.get("portrait", "")),
+			"lines": row.lines.duplicate(true)})
+	mod_entries_changed.emit({"rows": rows, "selected": _selected, "hovered": _lit_entry(),
+		"voice_hovered": _voice_lit_entry(), "scale": scale_factor,
+		"body_alpha": _background_alpha, "text_alpha": _text_alpha})
 
 
 ## Entries stacked from the top; each is as tall as its lines.
@@ -216,7 +299,7 @@ func _layout(rows: Array) -> void:
 			var wrapped := Dialogue.wrap_lines(text, 1.0, Dialogue.DIALOGUE_WIDTH, row.get("localized_wrap", false))
 			for index in wrapped.size():
 				lines.append({"text": wrapped[index], "ink": ink, "x": TEXT_X + (hang if index > 0 else 0)})
-		entry["height"] = lines.size() * LINE_STEP + PADDING
+		entry["height"] = lines.size() * LINE_STEP + _row_padding
 		if not str(entry.get("portrait", "")).is_empty():
 			# CBackLogText reserves the face height plus two margins (system.dat 441).
 			entry.height = maxf(entry.height, 197 + 2 * 23)

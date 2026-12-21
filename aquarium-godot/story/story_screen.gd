@@ -22,6 +22,7 @@ const Table := preload("res://config/button_table.gd")
 const TouchGestures := preload("res://story/touch_gestures.gd")
 const Settings := preload("res://config/settings.gd")
 const Library := preload("res://story/story_library.gd")
+const ModSurfaces := preload("res://mods/mod_surfaces.gd")
 const FidelityTrace := preload("res://diagnostics/fidelity_trace.gd")
 const Runner := preload("res://story/story_runner.gd")
 const BackHistory := preload("res://story/story_back_history.gd")
@@ -72,6 +73,10 @@ var _upcoming := {} # what the next advance would bring
 var progress := Progress.new()
 var isolated_progress := false
 var mod_event := Callable()
+var mod_surfaces: ModSurfaces
+var _mod_shortcuts: HBoxContainer
+var _mod_touch_index := -1
+var _mod_mouse_down := false
 ## Where a new story begins: the opening, or the additional episode.
 var first_scene := Library.FIRST_SCENE
 ## Null keeps the pre-existing behavior for saves without a native checkpoint history.
@@ -287,10 +292,90 @@ func _ready() -> void:
 	$Backlog.visibility_changed.connect(_backlog_visibility_changed)
 	$Backlog.jump_requested.connect(_backlog_jump)
 	$Backlog.system_requested.connect(_on_backlog_system)
+	if mod_surfaces != null:
+		$SaveMenu.mod_surfaces = mod_surfaces
+		$Backlog.mod_surfaces = mod_surfaces
+		_choice.configure_mod_view(mod_surfaces)
+		_message.configure_mod_backdrop(mod_surfaces)
+		$Backlog.mod_action_gate = func() -> bool: return not _stage.input_locked
+		_mount_mod_shortcuts()
 	_sync_message_icons()
 	_sync_line_rules()
 	if begin_on_ready and _runner.lines.is_empty():
 		_begin()
+
+
+func _mount_mod_shortcuts() -> void:
+	var target := "story.hud/quick_actions"
+	if not mod_surfaces.has_slot_content(target):
+		return
+	var rail := HBoxContainer.new()
+	rail.name = "ModQuickActions"
+	rail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var factor: float = mod_surfaces.property_value("story.hud", "shortcuts_scale")
+	rail.scale = Vector2(factor, factor)
+	rail.position = Vector2(32, 32)
+	var mounted := mod_surfaces.mount(target, rail, {"actions": {
+		"available": _mod_story_action_available, "invoke": _invoke_mod_story_action}})
+	if mounted == 0:
+		rail.free()
+		return
+	_mod_shortcuts = rail
+	add_child(rail)
+	_sync_mod_shortcuts()
+
+
+func _mod_story_controls_available() -> bool:
+	return is_inside_tree() and is_visible_in_tree() and not is_queued_for_deletion() \
+		and not covered() and not _menu_hidden and not _interface_hidden and not waiting and not _stage.input_locked \
+		and not _stage.full_movie_takes_input()
+
+
+func _mod_story_action_available(action: String) -> bool:
+	return _mod_shortcuts != null and _runner != null and _mod_story_controls_available() and not _unshown and not presenting() \
+		and action in ["story.quick_save", "story.quick_load"]
+
+
+func _invoke_mod_story_action(action: String) -> bool:
+	if not _mod_story_action_available(action):
+		return false
+	return run_command(13 if action == "story.quick_save" else 14)
+
+
+func _sync_mod_shortcuts() -> void:
+	if _mod_shortcuts != null:
+		_mod_shortcuts.visible = _mod_story_controls_available()
+
+
+func _route_mod_shortcuts(event: InputEvent) -> bool:
+	_sync_mod_shortcuts()
+	if not _mod_shortcuts.visible:
+		return false
+	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag:
+		var local: Vector2 = _mod_shortcuts.get_global_transform_with_canvas().affine_inverse() * event.position
+		var inside := Rect2(Vector2.ZERO, _mod_shortcuts.size).has_point(local)
+		if event is InputEventScreenTouch:
+			if event.pressed and inside and _mod_touch_index == -1:
+				_mod_touch_index = event.index
+				_touch.cancel()
+				_choice.cancel_contact()
+			if _mod_touch_index != event.index:
+				return false
+			if not event.pressed:
+				_mod_touch_index = -1
+			return true
+		if event is InputEventScreenDrag:
+			return event.index == _mod_touch_index
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			var captured := _mod_mouse_down
+			_mod_mouse_down = event.pressed and inside
+			if captured or _mod_mouse_down:
+				return true
+		return inside or _mod_mouse_down
+	var focus := get_viewport().gui_get_focus_owner()
+	return focus != null and _mod_shortcuts.is_ancestor_of(focus) and (event.is_action("ui_accept") \
+		or event.is_action("ui_up") or event.is_action("ui_down") or event.is_action("ui_left") \
+		or event.is_action("ui_right") or event.is_action("ui_focus_next") or event.is_action("ui_focus_prev"))
 
 
 func _on_voice_started(player: AudioStreamPlayer) -> void:
@@ -771,6 +856,8 @@ func _input(event: InputEvent) -> void:
 			$Confirmation.answer(false)
 			viewport.set_input_as_handled()
 		return
+	if _mod_shortcuts != null and _route_mod_shortcuts(event):
+		return # Let ordinary Godot GUI input reach the slot, not the story.
 	if event.device == InputEvent.DEVICE_ID_EMULATION and not (event is InputEventMouseMotion and $SaveMenu.visible):
 		viewport.set_input_as_handled()
 		return
@@ -932,6 +1019,7 @@ func _set_menu_shown(shown: bool) -> void:
 		$Panels.hide()
 	elif not _interface_hidden:
 		$Panels.show()
+	_sync_mod_shortcuts()
 
 
 func confirm_action(sequence: int, preference: String, option: int, action: Callable) -> void:
@@ -1053,6 +1141,7 @@ func _ask() -> void:
 func _update_menu() -> void:
 	_choice.visible = not _runner.choice.is_empty() and not presenting() and _notice.is_empty() \
 		and not _interface_hidden
+	_sync_mod_shortcuts()
 	_show_speed_bar()
 
 
@@ -1356,6 +1445,7 @@ func _on_control_pressed(sequence: int) -> void:
 	match sequence:
 		3:
 			_interface_hidden = true
+			_sync_mod_shortcuts()
 			_sync_message_icons()
 			$Panels.hide()
 			_update_menu()
@@ -1756,7 +1846,10 @@ func _open_backlog(show_failure := false) -> void:
 
 
 func _backlog_jump(index: int) -> void:
-	var row := _backlog_rows()[index]
+	var rows := _backlog_rows()
+	if index < 0 or index >= rows.size():
+		return
+	var row := rows[index]
 	confirm_action(11, "option_235", 235, func():
 		$Backlog.hide()
 		var moved := _runner.jump_menu(row.line, row.menu) if row.has("options") else _runner.jump(row.line)
@@ -1818,6 +1911,8 @@ func _notification(what: int) -> void:
 
 
 func _interrupt_input() -> void:
+	_mod_touch_index = -1
+	_mod_mouse_down = false
 	_choice.cancel_contact()
 	release_held_commands()
 	_touch.cancel()
@@ -1835,6 +1930,7 @@ func release_held_commands() -> void:
 func _sync_panel_coverage() -> void:
 	if covered():
 		_interrupt_input()
+	_sync_mod_shortcuts()
 	$Panels.set_obscured(covered())
 	$Backlog.set_obscured(_under_config or _under_menu or $Confirmation.visible or $SaveMenu.visible)
 
@@ -1865,6 +1961,8 @@ func _draw() -> void:
 	if _font == null or _line().is_empty() or _unshown:
 		return
 	var wanted := _message_wanted()
+	if _message.has_mod_backdrop() and (wanted or _message_instant):
+		_message.refresh_mod_backdrop(size / SCREEN, _stage.window, float(_settings.value("textbox_opacity")) / 100.0)
 	_message.present(wanted, _message_instant, not _stage.window)
 	var face := ""
 	if wanted and not presenting() and not _message.holding() and _runner.choice.is_empty():
@@ -1897,8 +1995,9 @@ func _paint_box(canvas: CanvasItem) -> void:
 	if _font == null or _line().is_empty() or _unshown or not _stage.window:
 		return
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
-	_message_window.draw_page(canvas, _message_window.first_page(0), Vector2(0, 720),
-		float(_settings.value("textbox_opacity")) / 100.0)
+	if not _message.has_mod_backdrop():
+		_message_window.draw_page(canvas, _message_window.first_page(0), Vector2(0, 720),
+			_message.backdrop_opacity(float(_settings.value("textbox_opacity")) / 100.0))
 	if _viewed_line and _message_icons != null and int(_settings.value("option_167")) == 167:
 		_message_icons.draw_viewed(canvas)
 

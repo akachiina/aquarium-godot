@@ -4,6 +4,7 @@ signal import_requested
 signal activation_requested(id: String, enabled: bool)
 signal remove_requested(id: String)
 signal diagnostics_requested(id: String)
+signal surface_resolution_requested(fingerprint: String, decision: String)
 signal composition_extra_requested
 signal composition_requested
 signal operation_requested(id: String, enabled: bool)
@@ -933,6 +934,10 @@ func _open_technical(row: Dictionary) -> void:
 			_text(_diagnostic_rows, _localized("order_after", tr("Load after: %s")).replace("%s", ", ".join(after)), 23)
 		for replacement: Dictionary in row.get("visual_overrides", []):
 			_data_line(_diagnostic_rows, _localized("replaced_images", tr("Replaced images")), "%s · %s" % [replacement.asset, replacement.result])
+		for surface: Dictionary in row.get("surfaces", []):
+			_data_line(_diagnostic_rows, surface.target, "%s · %s" % [surface.id, _surface_status(surface.state)])
+		for conflict: Dictionary in row.get("surface_conflicts", []):
+			_surface_conflict_controls(conflict)
 		var issue := str(row.get("issue", ""))
 		if issue.is_empty():
 			issue = _localized("package_loaded_normally", tr("Loaded normally.")) if row.get("loaded", false) else _localized("package_not_loaded", tr("Not loaded."))
@@ -945,6 +950,41 @@ func _open_technical(row: Dictionary) -> void:
 		children = _diagnostic_rows.find_children("*", "Button", true, false)
 	if not children.is_empty():
 		children[0].grab_focus.call_deferred()
+
+
+func _surface_status(state: String) -> String:
+	match state:
+		"selected": return _localized("surface_selected", tr("Selected"))
+		"registered": return _localized("surface_registered", tr("Registered"))
+		"mounted": return _localized("surface_mounted", tr("Mounted"))
+		"conflict": return _localized("surface_conflict", tr("Conflict"))
+		"shadowed": return _localized("surface_shadowed", tr("Not selected"))
+		"unavailable": return _localized("surface_unavailable", tr("Slot not exposed by the replacement"))
+		"invalid_factory": return _localized("surface_invalid_factory", tr("Factory failed; original UI kept where available"))
+	return state
+
+
+func _surface_conflict_controls(conflict: Dictionary) -> void:
+	_data_line(_diagnostic_rows, _localized("surface_conflict", tr("Conflict")), conflict.target)
+	var picker := OptionButton.new()
+	Kit.PlateGlow.attach(picker)
+	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	picker.fit_to_longest_item = false
+	picker.clip_text = true
+	picker.add_item(_localized("surface_vanilla", tr("Keep original")))
+	picker.set_item_metadata(0, "vanilla")
+	for id: String in conflict.options:
+		picker.add_item(id)
+		picker.set_item_metadata(picker.item_count - 1, id)
+	var selection := 0
+	for i in picker.item_count:
+		if picker.get_item_metadata(i) == conflict.next:
+			selection = i
+	picker.select(selection)
+	_diagnostic_rows.add_child(picker)
+	# Apply explicitly; changing focus or a dropdown selection never persists it.
+	_diagnostic_rows.add_child(_bounded_action(_localized("surface_apply", tr("Apply on restart")), func():
+		surface_resolution_requested.emit(conflict.id, str(picker.get_selected_metadata()))))
 
 
 func _open_description(row: Dictionary) -> void:

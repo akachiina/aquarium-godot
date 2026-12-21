@@ -6,6 +6,7 @@ signal system_requested(sequence: int)
 signal mode_selected(save: bool, play_select: bool)
 signal closed
 signal fade_started
+signal mod_grid_changed(view: Dictionary)
 
 const Panels := preload("res://story/story_panels.gd")
 const Assets := preload("res://presentation/game_assets.gd")
@@ -27,6 +28,8 @@ const Notice := preload("res://presentation/system_notice.gd")
 const UiSounds := preload("res://presentation/ui_sounds.gd")
 const InputEvents := preload("res://presentation/input_events.gd")
 const NewBadge := preload("res://presentation/new_save_badge.gd")
+const ModSurfaces := preload("res://mods/mod_surfaces.gd")
+const MOD_GRID := "save_load/grid"
 const SCREEN := Vector2(1920, 1080)
 const PAGE_COUNT := 13
 const SLOT_COUNT := 12
@@ -87,6 +90,13 @@ var _comment: TextEdit
 var _editing_slot := 0
 var _closing := false
 var _fade: Tween
+var mod_surfaces: ModSurfaces
+var _mod_grid: Control
+var _mod_grid_pending := false
+var _mod_grid_speed := 1.0
+var _mod_rows: Array[Dictionary] = []
+var _mod_page := -1
+var _mod_catalog_revision := -1
 
 
 func setup(root: String, language: String, rows: Array, cards: Cards, settings: Settings, font: Font) -> bool:
@@ -298,12 +308,60 @@ func fade_out(done: Callable) -> void:
 	_fade.finished.connect(done, CONNECT_ONE_SHOT)
 
 
+func _mount_mod_grid() -> void:
+	if mod_surfaces == null or _mod_grid != null:
+		return
+	_mod_grid_speed = mod_surfaces.property_value(MOD_GRID, "entrance_speed_scale")
+	_mod_grid = mod_surfaces.make_passive_replacement(MOD_GRID, {"view_changed": mod_grid_changed,
+		"data": {"logical_size": SCREEN, "page_count": PAGE_COUNT, "page_size": SLOT_COUNT}})
+	if _mod_grid != null:
+		add_child(_mod_grid)
+		move_child(_mod_grid, _tab_bar.get_index()) # beneath tabs, confirmations and comment editor
+		_mod_grid.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+func _queue_mod_grid() -> void:
+	if not _mod_grid_pending and mod_grid_changed.has_connections():
+		_mod_grid_pending = true
+		_publish_mod_grid.call_deferred()
+
+
+func _publish_mod_grid() -> void:
+	_mod_grid_pending = false
+	if not is_visible_in_tree() or _mod_grid == null or _cards == null:
+		return
+	var store := _cards.store
+	if _mod_page != _page or _mod_catalog_revision != store.catalog_revision:
+		_mod_rows.clear()
+		for index in SLOT_COUNT:
+			_mod_rows.append(store.slot_summary(_page * SLOT_COUNT + index + 1))
+		_mod_page = _page
+		_mod_catalog_revision = store.catalog_revision
+	# No snapshots, textures, or storage handles travel with the visible page.
+	var slots := []
+	for index in _mod_rows.size():
+		var row := _mod_rows[index].duplicate()
+		var rect := _grid_rect(index)
+		row["rect"] = rect
+		row["alpha"] = _card_open_progress(index)
+		row["focused"] = index == _selected if _keyboard_selection else rect.has_point(_pointer)
+		row["editing"] = row.slot == _editing_slot
+		row["move_source"] = row.slot == _move_source
+		slots.append(row)
+	mod_grid_changed.emit({"slots": slots, "page": _page, "mode": "save" if _save else "load",
+		"can_save": can_save, "scale": size / SCREEN, "operation": ["move", "delete", "comment"][_operation] if _operation >= 0 else ""})
+
+
 func open(save: bool, shared_bars_visible := false) -> void:
+	_mount_mod_grid()
+	if _mod_grid != null:
+		_mod_page = -1
+		_mod_grid.show()
 	if _fade != null and _fade.is_valid():
 		_fade.kill()
 	_closing = false
 	_back_age = -1.0
-	_card_glow.show()
+	_card_glow.visible = _mod_grid == null
 	_tab_overlay.modulate.a = 1.0
 	_cards.forget()
 	modulate.a = 1.0
@@ -353,21 +411,22 @@ func _process(delta: float) -> void:
 	_save_mix = move_toward(_save_mix, target_mix, minf(delta * 60.0 / ticks, 0.25))
 	if _grid_entry < 1.0:
 		var end := _card_delay(SLOT_COUNT - 1) + _card_duration()
-		_opening_ticks = minf(_opening_ticks + minf(delta * 60.0, 4.0), float(end))
+		_opening_ticks = minf(_opening_ticks + minf(delta * 60.0, 4.0) * _mod_grid_speed, float(end))
 		_grid_entry = _opening_ticks / float(end)
 	if moving:
 		queue_redraw()
 		_tab_overlay.queue_redraw()
 	var scale_factor := size / SCREEN
-	var focused_card := _selected if _keyboard_selection else -1
-	if not _keyboard_selection:
-		for index in SLOT_COUNT:
-			if _grid_rect(index).has_point(_pointer):
-				focused_card = index
-				break
-	if focused_card >= 0:
-		_glow_index = focused_card
-	_card_glow.update(delta, focused_card >= 0, _card_open_progress(_glow_index) if _glow_index >= 0 else 0.0)
+	if _mod_grid == null:
+		var focused_card := _selected if _keyboard_selection else -1
+		if not _keyboard_selection:
+			for index in SLOT_COUNT:
+				if _grid_rect(index).has_point(_pointer):
+					focused_card = index
+					break
+		if focused_card >= 0:
+			_glow_index = focused_card
+		_card_glow.update(delta, focused_card >= 0, _card_open_progress(_glow_index) if _glow_index >= 0 else 0.0)
 	_tab_overlay.queue_redraw()
 	_tab_bar.scale = scale_factor
 	_tab_bar.position = Vector2(
@@ -594,6 +653,8 @@ func _close() -> void:
 
 func _advance_back(elapsed: float) -> void:
 	_back_age = elapsed
+	if _mod_grid != null and _back_age >= 1.0:
+		_mod_grid.hide()
 	var travel := BarMotion.travel(floorf(elapsed), _back_ticks)
 	var y := _footer_at_back + floorf((SystemBar.HEIGHT - _footer_at_back) * travel)
 	_footer_bar.position.y = y * size.y / SCREEN.y
@@ -789,6 +850,9 @@ func _draw() -> void:
 		draw_texture(_background[1], Vector2.ZERO, Color(1, 1, 1, wallpaper_alpha * _save_mix))
 	if _back_age >= 1.0:
 		Cards.finish_pictures(self)
+		return
+	if _mod_grid != null:
+		_queue_mod_grid()
 		return
 	for index in SLOT_COUNT:
 		var rect := _grid_rect(index)

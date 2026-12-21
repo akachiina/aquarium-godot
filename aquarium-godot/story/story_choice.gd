@@ -3,7 +3,10 @@ extends Control
 ## places and the pulse were measured on its first two menus.
 
 signal entered
+signal mod_options_changed(view: Dictionary)
 
+const ModSurfaces := preload("res://mods/mod_surfaces.gd")
+const MOD_CHOICES := "story/choices"
 const Assets := preload("res://presentation/game_assets.gd")
 const Pages := preload("res://presentation/sprite_pages.gd")
 const SCREEN := Vector2(1920, 1080)
@@ -35,6 +38,9 @@ var _entrance_span := 0
 var _entrance_ticks := -1.0
 var _light := Node2D.new()
 var _words := Node2D.new()
+var _mod_view: Control
+var _mod_minimum_width := 0.0
+var _mod_update_queued := false
 
 
 func _init() -> void:
@@ -56,12 +62,45 @@ func setup(root: String, font: Font) -> bool:
 	return true
 
 
+func configure_mod_view(surfaces: ModSurfaces) -> void:
+	_mod_minimum_width = surfaces.property_value(MOD_CHOICES, "minimum_width")
+	_mod_view = surfaces.make_passive_replacement(MOD_CHOICES, {"view_changed": mod_options_changed,
+		"data": {"logical_size": SCREEN, "pulse_period": PULSE_SECONDS}})
+	if _mod_view != null:
+		_light.hide()
+		_words.hide()
+		add_child(_mod_view)
+		_mod_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		resized.connect(_queue_mod_options)
+		visibility_changed.connect(_queue_mod_options)
+
+
+func _queue_mod_options() -> void:
+	if not _mod_update_queued and mod_options_changed.has_connections():
+		_mod_update_queued = true
+		_publish_mod_options.call_deferred()
+
+
+func _publish_mod_options() -> void:
+	_mod_update_queued = false
+	if not is_inside_tree():
+		return
+	var options := []
+	if is_visible_in_tree():
+		var boxes := layout(_texts, _minimum_width)
+		for index in boxes.size():
+			options.append({"index": index, "rect": boxes[index], "text": str(_texts[index]),
+				"seen": index < _seen.size() and _seen[index], "alpha": entrance_alpha(index)})
+	mod_options_changed.emit({"options": options, "focused": _hovered if not options.is_empty() else -1,
+		"entering": is_entering(), "scale": size / SCREEN, "pulse_phase": _clock / PULSE_SECONDS})
+
+
 ## `seen` marks the options the player has taken before, which are drawn grey.
 func ask(texts: Array, seen: Array, minimum_width := 0.0, entrance_speed := -1) -> void:
 	_entrance_span = 32 - clampi(entrance_speed, 0, 32)
 	_entrance_ticks = 0.0 if entrance_speed >= 0 and not texts.is_empty() else -1.0
 	cancel_contact()
-	_minimum_width = minimum_width
+	_minimum_width = maxf(minimum_width, _mod_minimum_width)
 	_texts = texts
 	_seen = seen
 	_hovered = -1
@@ -69,6 +108,9 @@ func ask(texts: Array, seen: Array, minimum_width := 0.0, entrance_speed := -1) 
 
 
 func _redraw_options() -> void:
+	if _mod_view != null:
+		_queue_mod_options()
+		return
 	queue_redraw()
 	_light.queue_redraw()
 	_words.queue_redraw()
@@ -123,8 +165,12 @@ func cancel_contact(finger := -1) -> void:
 
 ## Which option pulses; -1 for none.
 func light(option: int) -> void:
+	var changed := _hovered != option
 	_hovered = option
-	_light.queue_redraw()
+	if _mod_view == null:
+		_light.queue_redraw()
+	elif changed:
+		_queue_mod_options()
 
 
 func lit() -> int:
@@ -155,14 +201,16 @@ func entrance_alpha(index: int) -> float:
 
 func _process(delta: float) -> void:
 	if is_entering():
+		var previous_tick := floori(_entrance_ticks)
 		_entrance_ticks += delta * 60.0
 		if _entrance_ticks >= _entrance_delay(_texts.size() - 1, _entrance_span) + maxi(1, _entrance_span):
 			_entrance_ticks = -1.0
 			_clock = 0.0
 			entered.emit()
-		_redraw_options()
+		if _mod_view == null or floori(_entrance_ticks) != previous_tick:
+			_redraw_options()
 	_clock = fmod(_clock + delta, PULSE_SECONDS)
-	if _hovered >= 0 and visible:
+	if _mod_view == null and _hovered >= 0 and visible:
 		_light.queue_redraw()
 
 
@@ -200,7 +248,7 @@ static func _width(text: String) -> float:
 
 
 func _draw() -> void:
-	if _font == null:
+	if _font == null or _mod_view != null:
 		return
 	draw_set_transform(Vector2.ZERO, 0.0, size / SCREEN)
 	var boxes := layout(_texts, _minimum_width)

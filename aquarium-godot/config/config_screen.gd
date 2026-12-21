@@ -6,6 +6,7 @@ const BarMotion := preload("res://presentation/bar_motion.gd")
 
 
 signal closed
+signal mod_preview_changed(data: Dictionary)
 
 const Layout := preload("res://config/config_layout.gd")
 const Settings := preload("res://config/settings.gd")
@@ -22,6 +23,8 @@ const ConfigSlider := preload("res://config/config_slider.gd")
 const AssignmentPanel := preload("res://config/assignment_panel.gd")
 const FontColorDropdown := preload("res://config/font_color_dropdown.gd")
 const FontDialog := preload("res://config/config_font_dialog.gd")
+const ModSurfaces := preload("res://mods/mod_surfaces.gd")
+const MOD_PREVIEW_TARGET := "config/game_preview"
 const ORIGIN := Vector2(0, 94)
 const TEXT_TAB := 3
 const SOUND_TAB := 4
@@ -55,6 +58,12 @@ var _confirmation_preference: String
 var _confirmation_disabled_option: int
 var _footer_home: Array[Vector2] = []
 var mod_locale_factory := Callable()
+var mod_surfaces: ModSurfaces
+var _mod_preview_initialized := false
+var _mod_preview_host: Control
+var _mod_preview_override := {}
+var _mod_preview_snapshot := {}
+var _sample_music_track := 0
 
 
 func setup(layout: Layout, assets: Assets, settings: Settings, speak_on_entry: bool = true,
@@ -136,6 +145,7 @@ func reopen(speak_on_entry: bool, can_save: bool, shared_bars_visible: bool) -> 
 
 
 func _start_entry() -> void:
+	_mount_mod_preview()
 	set_process(_speak_on_entry)
 	if _speak_on_entry:
 		_open_bars()
@@ -148,6 +158,92 @@ func _start_entry() -> void:
 
 func set_sample_music(track: int) -> void:
 	%GameSample.set_sample_music(track)
+	_sample_music_track = maxi(0, track)
+	_refresh_mod_preview()
+
+
+func _mount_mod_preview() -> void:
+	if silent or mod_surfaces == null or _mod_preview_initialized:
+		return
+	_mod_preview_initialized = true
+	var sample := %GameSample as Control
+	var opacity: float = mod_surfaces.property_value(MOD_PREVIEW_TARGET, "opacity_scale")
+	if mod_surfaces.has_replacement(MOD_PREVIEW_TARGET):
+		var data := _mod_preview_data()
+		var view := mod_surfaces.make_passive_replacement(MOD_PREVIEW_TARGET, {
+			"data": data, "view_changed": mod_preview_changed,
+		})
+		if view != null:
+			_mod_preview_snapshot = data
+			_mod_preview_host = Control.new()
+			_mod_preview_host.name = "ModGamePreview"
+			_mod_preview_host.clip_contents = true
+			_mod_preview_host.position = sample.position
+			_mod_preview_host.size = sample.size
+			_mod_preview_host.modulate.a = sample.modulate.a
+			_mod_preview_host.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
+			_mod_preview_host.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED
+			add_child(_mod_preview_host)
+			move_child(_mod_preview_host, sample.get_index())
+			# Compose the patch with the screen fade without owning the mod's animation.
+			var opacity_layer := Control.new()
+			opacity_layer.name = "PreviewOpacity"
+			opacity_layer.modulate.a = opacity
+			_mod_preview_host.add_child(opacity_layer)
+			opacity_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			opacity_layer.add_child(view)
+			view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			_sync_game_preview_visibility()
+			return
+	# Keep the same canvas draw and fade when no replacement is mounted.
+	sample.self_modulate.a *= opacity
+
+
+func _sync_game_preview_visibility() -> void:
+	%GameSample.visible = _tab == 0 and _mod_preview_host == null
+	if _mod_preview_host != null:
+		_mod_preview_host.visible = _tab == 0
+		_mod_preview_host.process_mode = Node.PROCESS_MODE_INHERIT if _tab == 0 else Node.PROCESS_MODE_DISABLED
+		_refresh_mod_preview()
+
+
+func _preview_game_option(key := "", value: Variant = null) -> void:
+	%GameSample.preview_option(key, value)
+	if _mod_preview_host != null:
+		_mod_preview_override = {} if key.is_empty() else {key: value}
+		_refresh_mod_preview()
+
+
+func _preview_setting(key: String, fallback: Variant) -> Variant:
+	return _mod_preview_override.get(key, _settings.value(key, fallback))
+
+
+func _mod_preview_data() -> Dictionary:
+	return {
+		"text": %TextPreview.sample_text(),
+		"ui_language": str(_settings.value("ui_language", "en")),
+		"music_track": _sample_music_track,
+		"textbox_opacity": clampf(float(_settings.value("textbox_opacity", 75)) / 100.0, 0.0, 1.0),
+		"save_panel": _preview_setting("save_panel", 146) == 146,
+		"quick_config_panel": _mod_preview_override.get("quick_config_panel") == 148,
+		"new_save_badge": _preview_setting("save_panel", 146) == 146 \
+			and _settings.value("option_150", 150) == 150 and _mod_preview_override.get("option_150") != 151,
+		"voice_progress": _preview_setting("option_152", 153) == 152,
+		"auto_progress": _preview_setting("option_154", 155) == 154,
+		"show_music_name": _preview_setting("option_156", 157) == 156,
+		"viewed_icon": _preview_setting("option_167", 168) == 167,
+		"standby_icon": _preview_setting("option_169", 170) == 169,
+		"underline": _preview_setting("option_171", 172) == 171,
+	}
+
+
+func _refresh_mod_preview() -> void:
+	if _mod_preview_host == null or _tab != 0:
+		return
+	var data := _mod_preview_data()
+	if data != _mod_preview_snapshot:
+		_mod_preview_snapshot = data
+		mod_preview_changed.emit(data.duplicate(true))
 
 
 func set_previous_wallpaper(texture: Texture2D) -> void:
@@ -167,7 +263,8 @@ func set_previous_wallpaper(texture: Texture2D) -> void:
 
 
 func _body_controls() -> Array[Control]:
-	return [%Backdrop, %Page, %GameSample, %Speaker, %TextPreview, %FontName, %Controls]
+	var preview: Control = _mod_preview_host if _mod_preview_host != null else %GameSample
+	return [%Backdrop, %Page, preview, %Speaker, %TextPreview, %FontName, %Controls]
 
 
 func _open_bars() -> void:
@@ -242,7 +339,7 @@ func _open_tab(tab: int) -> void:
 	_layout.tab_page(tab)
 	var body: Variant = _layout.atlases.config
 	%Page.texture = body.region_texture(body.first_page(tab))
-	%GameSample.visible = tab == 0
+	_sync_game_preview_visibility()
 	%Speaker.visible = tab == SOUND_TAB
 	%TextPreview.visible = tab == TEXT_TAB
 	%FontName.visible = tab == TEXT_TAB
@@ -359,7 +456,7 @@ func _show_control_help(control: Control, text: String, key := "") -> void:
 	if _tab == 0:
 		for binding: Dictionary in _bindings:
 			if binding.control == control and binding.kind == "option":
-				%GameSample.preview_option(_key(binding), binding.get("option", binding.row))
+				_preview_game_option(_key(binding), binding.get("option", binding.row))
 				break
 
 
@@ -368,7 +465,7 @@ func _help(text: String, bounds := Rect2(), key := "") -> void:
 	if is_queued_for_deletion() or not has_node("%Confirmation"):
 		return
 	if text.is_empty() and _tab == 0:
-		%GameSample.preview_option()
+		_preview_game_option()
 	if %Confirmation.visible:
 		return
 	%Help.present(text if PcHelp.enabled(_settings) else "",
@@ -502,7 +599,10 @@ func _answer_confirmation(yes: bool, skip_next_time: bool) -> void:
 
 func _refresh_tab() -> void:
 	if _tab == 0:
-		%GameSample.queue_redraw()
+		if _mod_preview_host == null:
+			%GameSample.queue_redraw()
+		else:
+			_refresh_mod_preview()
 	elif _tab == TEXT_TAB:
 		%FontName.text = %TextPreview.font_name()
 		if _color_picker != null:

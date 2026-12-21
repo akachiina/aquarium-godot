@@ -29,6 +29,7 @@ var _legacy_order: Array[int] = []
 var _new_slot := -1 # -1 means a legacy catalogue without an explicit NEW marker.
 var _chosen := {} # "choice id/option": the options ever taken, which the menu draws grey
 var _chosen_unreadable := false
+var catalog_revision := 0 # session-only, for display caches
 var _unreadable := false # a catalogue is on disk that could not be read
 
 
@@ -109,6 +110,19 @@ func _read_entry(slot: int, entry: Variant) -> bool:
 ## For drawing, which does the asking itself, a slot at a time.
 func stored(slot: int) -> Dictionary:
 	return _slots.get(slot, {}).duplicate(true)
+
+
+## Display projection, without snapshot copies, story replay or file writes.
+func slot_summary(slot: int) -> Dictionary:
+	var entry: Dictionary = _slots.get(slot, {})
+	var occupied := entry.has("snapshot")
+	var snapshot: Dictionary = entry.get("snapshot", {})
+	var unavailable := occupied and (cards.failed(snapshot) or not Runner.Campaigns.restore_error(snapshot).is_empty())
+	var locked := bool(entry.get("locked", false))
+	return {"slot": slot, "label": slot_label(slot), "occupied": occupied, "locked": locked,
+		"unavailable": unavailable, "write_protected": _unreadable or unavailable or locked or slot < 1 or slot > SLOT_COUNT,
+		"comment": str(entry.get("comment", "")).left(80), "saved_at": int(entry.get("saved_at", 0)),
+		"saved_local": str(entry.get("saved_local", ""))}
 
 
 ## Read-only index for the STORY tab. Do not replay the narrative or copy
@@ -383,6 +397,7 @@ func _persist(next: Dictionary[int, Dictionary], marker := -1) -> bool:
 	if not _replace_record("slots.dat", catalog):
 		return false
 	_slots = next
+	catalog_revision += 1
 	_new_slot = marker
 	_legacy_order.clear()
 	cards.keep(next.values().filter(func(entry: Dictionary) -> bool: return entry.has("snapshot")) \

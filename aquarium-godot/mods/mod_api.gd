@@ -2,6 +2,7 @@ extends RefCounted
 ## Experimental game-owned services. Mod code is trusted, not sandboxed.
 signal story_event(kind: String, context: Dictionary)
 
+const Surfaces := preload("res://mods/mod_surfaces.gd")
 const Manifest := preload("res://mods/mod_manifest.gd")
 const Composition := preload("res://mods/mod_story_composition.gd")
 const Campaigns := preload("res://mods/mod_campaigns.gd")
@@ -38,6 +39,7 @@ var _services := {}
 var _story_operations := {}
 var _story_integrations := {}
 var _dependency_operations := {}
+var _surfaces: WeakRef
 
 func _init(id: String, game_root: String, visible_services: Dictionary = {}, data_root := "", ui_font: Font = null, ui_sound := Callable(), locales: Campaigns.Locales = null, version := "") -> void:
 	_id = id
@@ -176,6 +178,58 @@ func register_title_action(id: String, caption: String, factory: Callable, place
 		return false
 	_title_actions[id] = entry
 	return true
+
+## Discover semantic targets visible to this mod, not private scene paths.
+func target_ids() -> PackedStringArray:
+	var surfaces := _surface_registry()
+	return surfaces.target_ids(_id, _visible) if surfaces != null else PackedStringArray()
+
+
+func describe(target: String) -> Dictionary:
+	var surfaces := _surface_registry()
+	return surfaces.describe(target, _id, _visible) if surfaces != null else {}
+
+
+## Register a factory accepting a context Dictionary, or a PackedScene with
+## optional configure_mod_surface(context). Factories must return a fresh Control.
+func extend(target: String, id: String, factory: Variant, version := 1) -> bool:
+	return _register_surface("extend", target, id, version, factory)
+
+
+## Change named public properties. Competing values fall back to the native value.
+func patch(target: String, id: String, properties: Dictionary, version := 1) -> bool:
+	return _register_surface("patch", target, id, version, properties)
+
+
+## A replacement may explicitly expose any of the target's documented child slots.
+func replace(target: String, id: String, factory: Variant, slots := PackedStringArray(), version := 1) -> bool:
+	return _register_surface("replace", target, id, version, factory, slots)
+
+
+## Publish mod_id()/name. Only this mod and its declared dependents can discover it.
+func publish_slot(name: String, version := 1) -> bool:
+	var surfaces := _surface_registry()
+	return _registration_open and surfaces != null and surfaces.publish_slot(_id, name, version)
+
+
+## Mount a slot published by this mod once per parent. Parent owns the contributions.
+func mount_slot(name: String, parent: Control, data := {}, version := 1) -> int:
+	var surfaces := _surface_registry()
+	var target := _id + "/" + name
+	if surfaces == null or not name.is_valid_identifier() or surfaces.describe(target, _id, _visible).get("version") != version:
+		return 0
+	return surfaces.mount(target, parent, {"data": data.duplicate(true)})
+
+
+func _surface_registry() -> Surfaces:
+	return _surfaces.get_ref() as Surfaces if _surfaces != null else null
+
+
+func _register_surface(kind: String, target: String, id: String, version: int,
+		payload: Variant, slots: PackedStringArray = []) -> bool:
+	var surfaces := _surface_registry()
+	return _registration_open and surfaces != null and surfaces.add(_id, _visible, kind, target, id, version, payload, slots)
+
 
 func ui() -> ModUi:
 	return _ui
@@ -528,6 +582,20 @@ func register_service(name: String, version: int, service: Variant) -> bool:
 		return false
 	versions[version] = service
 	return true
+
+## Map a declared dependency's public service names to available exact versions.
+## This advertises availability, not the service's private object or method list.
+func service_contracts(provider: String) -> Dictionary:
+	var source: Dictionary = _services if provider == _id else _visible.get(provider, {})
+	var result := {}
+	var names := source.keys()
+	names.sort()
+	for name: String in names:
+		var versions: Array = source[name].keys()
+		versions.sort()
+		result[name] = PackedInt64Array(versions)
+	return result
+
 
 func service(provider: String, name: String, version: int) -> Variant:
 	var candidate: Dictionary = _visible.get(provider, {}).get(name, {})

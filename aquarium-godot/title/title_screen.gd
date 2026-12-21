@@ -400,8 +400,45 @@ func set_save_menu_overlay(_active: bool) -> void:
 	pass
 
 
+var _mod_overlay: Control
+
+
+func _mod_action_button(action: String) -> TitleButton:
+	if action.begins_with("title.shortcut:"):
+		return _title_action_buttons.get(action.trim_prefix("title.shortcut:")) as TitleButton
+	if not action.begins_with("title."):
+		return null
+	var name_upper := action.trim_prefix("title.").to_upper()
+	if name_upper == "MODS":
+		name_upper = "MOD"
+	elif name_upper == "EXIT":
+		name_upper = "END"
+	for button: TitleButton in _buttons_by_order:
+		if button.action == name_upper:
+			return button
+	return null
+
+
+func _mod_action_available(action: String) -> bool:
+	if not is_inside_tree() or not is_visible_in_tree() or not _menu_ready or _overlay_open \
+			or _leaving or _opening_config or _message.visible:
+		return false
+	var button := _mod_action_button(action)
+	return button != null and not button.disabled and button.is_visible_in_tree()
+
+
+func _invoke_mod_action(action: String) -> bool:
+	if not _mod_action_available(action):
+		return false
+	_pressed(_mod_action_button(action))
+	return true
+
+
 func set_config_overlay(open: bool) -> void:
 	_overlay_open = open
+	if _mod_overlay != null:
+		_mod_overlay.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if open else Control.FOCUS_BEHAVIOR_INHERITED
+		_mod_overlay.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED if open else Control.MOUSE_BEHAVIOR_INHERITED
 	_logo_taps = 0
 	set_process_input(not open)
 	_buttons.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if open \
